@@ -1,0 +1,39 @@
+.gradle/
+local.properties
+**/build/
+*.iml
+
+# Android Studio / IDE
+.idea/
+.cxx/
+*.iml
+
+# Build outputs
+*.apk
+*.aab
+*.class
+*.log
+
+# Local configuration
+local.properties
+.env
+.env.*
+!.env.example
+
+# Signing credentials
+*.jks
+*.keystore
+keystore.properties
+
+# Node.js
+node_modules/
+
+# AI model files
+*.gguf
+*.onnx
+*.tflite
+
+# OS files
+.DS_Store
+Thumbs.db
+attachments/
