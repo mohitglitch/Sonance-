@@ -9,11 +9,13 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotInterested
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material3.*
@@ -68,6 +70,8 @@ fun TrackRow(
     onAddToQueue: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onOpenRingtoneEditor: (() -> Unit)? = null,
+    onOneTapDownload: (() -> Unit)? = null,
+    onNotInterested: (() -> Unit)? = null,
     showSourceBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -186,6 +190,7 @@ fun TrackRow(
 
         val hasMenu = onAddToPlaylist != null || onPlayNext != null ||
             onAddToQueue != null || onRemoveFromPlaylist != null ||
+            onOneTapDownload != null || onNotInterested != null ||
             (onOpenRingtoneEditor != null && track.isLocal && !track.isVideoFile)
         if (hasMenu) {
             Box {
@@ -247,6 +252,19 @@ fun TrackRow(
                             }
                         )
                     }
+                    if (onOneTapDownload != null && !track.isLocal) {
+                        DropdownMenuItem(
+                            text = { Text("Download offline", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Download, null, tint = colors.accent)
+                            },
+                            onClick = {
+                                haptics.medium()
+                                menuExpanded = false
+                                onOneTapDownload()
+                            }
+                        )
+                    }
                     if (onOpenRingtoneEditor != null && track.isLocal && !track.isVideoFile) {
                         DropdownMenuItem(
                             text = { Text("Open Ringtone Editor", color = colors.textPrimary) },
@@ -257,6 +275,19 @@ fun TrackRow(
                                 haptics.light()
                                 menuExpanded = false
                                 onOpenRingtoneEditor()
+                            }
+                        )
+                    }
+                    if (onNotInterested != null && !track.isLocal) {
+                        DropdownMenuItem(
+                            text = { Text("Not interested", color = colors.textSecondary) },
+                            leadingIcon = {
+                                Icon(Icons.Default.NotInterested, null, tint = colors.textSecondary)
+                            },
+                            onClick = {
+                                haptics.light()
+                                menuExpanded = false
+                                onNotInterested()
                             }
                         )
                     }

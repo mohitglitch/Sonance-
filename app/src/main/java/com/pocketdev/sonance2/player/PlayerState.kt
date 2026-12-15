@@ -2,6 +2,7 @@ package com.pocketdev.sonance2.player
 
 import com.pocketdev.sonance2.data.AudioQualityInfo
 import com.pocketdev.sonance2.data.LyricsData
+import com.pocketdev.sonance2.data.LyricsProviderCheck
 import com.pocketdev.sonance2.data.MusicTrack
 import com.pocketdev.sonance2.data.StreamFailureReason
 import com.pocketdev.sonance2.data.SubtitleTrackOption
@@ -17,7 +18,9 @@ data class LyricsUiState(
     val trackId: String? = null,
     val isLoading: Boolean = false,
     val data: LyricsData? = null,
-    val error: String? = null
+    val error: String? = null,
+    val providerChecks: List<LyricsProviderCheck> = emptyList(),
+    val networkFailureOnly: Boolean = false
 )
 
 data class StreamFailureState(
@@ -49,6 +52,9 @@ data class PlayerState(
     val queue: List<MusicTrack> = emptyList(),
     val currentIndex: Int = -1,
     val queueTitle: String? = null,
+    val isRadioMode: Boolean = false,
+    val radioStationTitle: String? = null,
+    val isReplenishingRadio: Boolean = false,
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
     val progress: Float = 0f,
@@ -60,5 +66,6 @@ data class PlayerState(
     val streamFailure: StreamFailureState? = null,
     val lyrics: LyricsUiState = LyricsUiState(),
     val audioQuality: AudioQualityInfo? = null,
-    val video: VideoPlaybackState = VideoPlaybackState()
+    val video: VideoPlaybackState = VideoPlaybackState(),
+    val sleepTimer: SleepTimerState = SleepTimerState()
 )

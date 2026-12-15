@@ -3,6 +3,7 @@ package com.pocketdev.sonance2.data
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -212,31 +213,42 @@ object RingtoneAudioEngine {
             }
 
             val uri = Uri.parse(localUriString)
+            val requestedDurationMs = (endMs - startMs).coerceAtLeast(1_000L)
             val extractor = MediaExtractor()
+            var isPlainAacLc = false
             val mime = try {
                 setExtractorSource(context, extractor, uri)
                 val idx = findAudioTrackIndex(extractor)
                     ?: return@withContext Result.failure(IllegalStateException("No audio track found in source file."))
-                extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME).orEmpty()
+                val fmt = extractor.getTrackFormat(idx)
+                val detectedMime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                val sr = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+                val profile = if (fmt.containsKey(MediaFormat.KEY_AAC_PROFILE)) fmt.getInteger(MediaFormat.KEY_AAC_PROFILE) else -1
+                // Skip raw stream copy for HE-AAC / SBR (sampleRate < 32kHz or non-LC profile) which plays back at half speed when remuxed!
+                isPlainAacLc = detectedMime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) &&
+                    sr >= 32_000 &&
+                    (profile == -1 || profile == MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                detectedMime
             } finally {
                 extractor.release()
             }
 
-            // 1. Try fast lossless stream remux for AAC, then verify the output before accepting
+            // 1. Try fast lossless stream remux ONLY for verified plain AAC-LC, and verify duration matches selection (rejects 2x slowdown remuxes)
             var verifiedDurationMs = 0L
-            if (mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)) {
+            if (isPlainAacLc) {
                 val remuxOk = runCatching {
                     trimAacStreamCopy(context, uri, tempFile, startMs * 1000L, endMs * 1000L, onProgress)
                     verifyLocalAudioFile(tempFile)
                 }.getOrDefault(0L)
-                if (remuxOk >= 800L) {
+                if (remuxOk >= 800L && isExportDurationAccurate(remuxOk, requestedDurationMs)) {
                     verifiedDurationMs = remuxOk
                 } else {
+                    Log.w(TAG, "Stream copy remux duration mismatch (got ${remuxOk}ms vs expected ${requestedDurationMs}ms); transcoding cleanly to AAC-LC")
                     runCatching { tempFile.delete() }
                 }
             }
 
-            // 2. Full PCM decode -> AAC-LC 192 kbps encode -> M4A mux (handles MP3/WAV/FLAC/OGG/HE-AAC)
+            // 2. Full PCM decode -> normalized 16-bit PCM -> AAC-LC 192 kbps encode -> M4A mux (handles MP3/WAV/FLAC/OGG/HE-AAC/multi-channel)
             if (verifiedDurationMs < 800L) {
                 trimAndTranscodeToAac(context, uri, tempFile, startMs * 1000L, endMs * 1000L, onProgress)
                 verifiedDurationMs = verifyLocalAudioFile(tempFile)
@@ -436,9 +448,121 @@ object RingtoneAudioEngine {
     }
 
     /**
-     * Deadlock-free PCM decode -> AAC-LC encode -> M4A mux pipeline.
-     * Dynamically reads the decoder's actual output format (sample rate & channel count)
-     * and continuously drains encoder output inside the feed loop so hardware codecs never stall.
+     * Verifies that the exported ringtone duration matches the requested trim range so speed/pitch
+     * bugs (such as HE-AAC SBR half-speed remuxing or PCM bit-depth mismatch) are caught immediately.
+     */
+    internal fun isExportDurationAccurate(actualDurationMs: Long, expectedDurationMs: Long): Boolean {
+        if (actualDurationMs < 800L || expectedDurationMs < 1_000L) return false
+        val ratio = actualDurationMs.toDouble() / expectedDurationMs.toDouble()
+        return ratio in 0.78..1.25
+    }
+
+    /**
+     * Converts decoded PCM bytes of any Android [AudioFormat] encoding (16-bit, 8-bit, 24-bit packed,
+     * 32-bit int, or 32-bit float) and any channel count into frame-aligned 16-bit signed little-endian
+     * PCM (1 or 2 channels) required by Android's AAC MediaCodec encoder.
+     *
+     * This prevents the classic 2x slowdown / pitch-drop bug when decoders output PCM_FLOAT / 24-bit
+     * or >2 channels into an AAC encoder expecting 16-bit mono/stereo PCM.
+     */
+    internal fun normalizePcmTo16Bit(
+        rawBytes: ByteArray,
+        pcmEncoding: Int,
+        sourceChannels: Int
+    ): Pair<ByteArray, Int> {
+        val safeSrcChannels = sourceChannels.coerceAtLeast(1)
+        val outChannels = safeSrcChannels.coerceAtMost(2)
+
+        // Fast path: already 16-bit PCM and 1 or 2 channels
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT && safeSrcChannels == outChannels) {
+            val frameBytes = 2 * outChannels
+            val alignedLen = (rawBytes.size / frameBytes) * frameBytes
+            val out = if (alignedLen == rawBytes.size) rawBytes else rawBytes.copyOf(alignedLen)
+            return out to outChannels
+        }
+
+        val bytesPerSample = when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_8BIT -> 1
+            AudioFormat.ENCODING_PCM_16BIT -> 2
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+            AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 4
+            else -> 2
+        }
+        val srcFrameBytes = bytesPerSample * safeSrcChannels
+        if (srcFrameBytes <= 0 || rawBytes.size < srcFrameBytes) {
+            return ByteArray(0) to outChannels
+        }
+        val frameCount = rawBytes.size / srcFrameBytes
+        val outBytes = ByteArray(frameCount * outChannels * 2)
+        val srcBuf = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val dstBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun readNormalizedSample(byteOffset: Int): Float = when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val unsigned = rawBytes[byteOffset].toInt() and 0xFF
+                (unsigned - 128) / 128f
+            }
+            AudioFormat.ENCODING_PCM_16BIT -> {
+                srcBuf.getShort(byteOffset) / 32768f
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                val b0 = rawBytes[byteOffset].toInt() and 0xFF
+                val b1 = rawBytes[byteOffset + 1].toInt() and 0xFF
+                val b2 = rawBytes[byteOffset + 2].toInt() // sign-extended MSB
+                val sample24 = (b2 shl 16) or (b1 shl 8) or b0
+                sample24 / 8388608f
+            }
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                srcBuf.getInt(byteOffset) / 2147483648f
+            }
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                srcBuf.getFloat(byteOffset)
+            }
+            else -> {
+                srcBuf.getShort(byteOffset) / 32768f
+            }
+        }
+
+        fun floatToPcm16(v: Float): Short {
+            val clamped = v.coerceIn(-1f, 1f)
+            return (clamped * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+        }
+
+        for (frame in 0 until frameCount) {
+            val base = frame * srcFrameBytes
+            if (outChannels == 1) {
+                dstBuf.putShort(floatToPcm16(readNormalizedSample(base)))
+            } else if (safeSrcChannels == 2) {
+                dstBuf.putShort(floatToPcm16(readNormalizedSample(base)))
+                dstBuf.putShort(floatToPcm16(readNormalizedSample(base + bytesPerSample)))
+            } else {
+                // Clean downmix for >2 channels (e.g., 5.1 surround -> stereo)
+                var leftSum = 0f
+                var rightSum = 0f
+                var leftCount = 0
+                var rightCount = 0
+                for (ch in 0 until safeSrcChannels) {
+                    val s = readNormalizedSample(base + ch * bytesPerSample)
+                    if (ch % 2 == 0) {
+                        leftSum += s
+                        leftCount++
+                    } else {
+                        rightSum += s
+                        rightCount++
+                    }
+                }
+                dstBuf.putShort(floatToPcm16(if (leftCount > 0) leftSum / leftCount else 0f))
+                dstBuf.putShort(floatToPcm16(if (rightCount > 0) rightSum / rightCount else 0f))
+            }
+        }
+        return outBytes to outChannels
+    }
+
+    /**
+     * Deadlock-free PCM decode -> normalized 16-bit PCM -> AAC-LC encode -> M4A mux pipeline.
+     * Dynamically reads the decoder's actual output format (sample rate, channel count & PCM encoding)
+     * and continuously drains encoder output inside the feed loop so hardware codecs never stall
+     * and exported ringtones always preserve exact original playback speed and pitch.
      */
     private suspend fun trimAndTranscodeToAac(
         context: Context,
@@ -464,18 +588,42 @@ object RingtoneAudioEngine {
                 ?: throw IllegalStateException("Missing audio MIME type")
 
             var pcmSampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var pcmChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            var srcChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            var encChannels = srcChannels.coerceIn(1, 2)
+            var srcPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             decoder = MediaCodec.createDecoderByType(inputMime)
             decoder.configure(inputFormat, null, null, 0)
             decoder.start()
+
+            fun syncDecoderOutputFormat() {
+                runCatching {
+                    val outFmt = decoder.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        val sr = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        if (sr > 0) pcmSampleRate = sr
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        val ch = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (ch > 0) {
+                            srcChannels = ch
+                            encChannels = ch.coerceIn(1, 2)
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        srcPcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                }
+            }
 
             muxer = MediaMuxer(destFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var muxTrackIdx = -1
 
             fun ensureEncoderStarted(): MediaCodec {
                 encoder?.let { return it }
-                val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, pcmSampleRate, pcmChannels).apply {
+                // Always query the decoder's live output format right before configuring encoder
+                syncDecoderOutputFormat()
+                val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, pcmSampleRate, encChannels).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                     setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
@@ -498,8 +646,8 @@ object RingtoneAudioEngine {
                         encOutIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> break
                         encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (!muxerStarted) {
-                                muxTrackIdx = muxer!!.addTrack(enc.outputFormat)
-                                muxer!!.start()
+                                muxTrackIdx = muxer.addTrack(enc.outputFormat)
+                                muxer.start()
                                 muxerStarted = true
                             }
                             drainedAny = true
@@ -511,7 +659,7 @@ object RingtoneAudioEngine {
                             if (encOutBuf != null && encInfo.size > 0 && !isConfig && muxerStarted) {
                                 encOutBuf.position(encInfo.offset)
                                 encOutBuf.limit(encInfo.offset + encInfo.size)
-                                muxer!!.writeSampleData(muxTrackIdx, encOutBuf, encInfo)
+                                muxer.writeSampleData(muxTrackIdx, encOutBuf, encInfo)
                             }
                             val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                             enc.releaseOutputBuffer(encOutIdx, false)
@@ -556,19 +704,13 @@ object RingtoneAudioEngine {
                     }
                 }
 
-                // 2. Drain decoder PCM -> feed encoder (while continuously draining encoder output!)
+                // 2. Drain decoder PCM -> normalize to 16-bit -> feed encoder (while draining encoder!)
                 if (!decoderDone) {
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, 4_000L)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             progressed = true
-                            val outFmt = decoder.outputFormat
-                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                                pcmSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                            }
-                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                                pcmChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
-                            }
+                            syncDecoderOutputFormat()
                         }
                         outIdx >= 0 -> {
                             progressed = true
@@ -576,25 +718,31 @@ object RingtoneAudioEngine {
                             val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                             if (outBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs in startUs..endUs) {
                                 val enc = ensureEncoderStarted()
-                                val pcmBytes = ByteArray(decInfo.size)
+                                val rawPcmBytes = ByteArray(decInfo.size)
                                 outBuf.position(decInfo.offset)
-                                outBuf.get(pcmBytes)
+                                outBuf.get(rawPcmBytes)
+
+                                val (pcmBytes, outCh) = normalizePcmTo16Bit(rawPcmBytes, srcPcmEncoding, srcChannels)
+                                val frameBytes = 2 * outCh
 
                                 var offset = 0
                                 var feedTries = 0
-                                while (offset < pcmBytes.size && feedTries < 400) {
+                                while (offset + frameBytes <= pcmBytes.size && feedTries < 400) {
                                     feedTries++
                                     // Always drain encoder output BEFORE trying to queue more input (prevents deadlock!)
                                     drainEncoderOnce(enc)
                                     val encInIdx = enc.dequeueInputBuffer(4_000L)
                                     if (encInIdx >= 0) {
                                         val encInBuf = enc.getInputBuffer(encInIdx)!!
-                                        val chunk = minOf(encInBuf.capacity(), pcmBytes.size - offset)
+                                        val maxChunk = minOf(encInBuf.capacity(), pcmBytes.size - offset)
+                                        // Always align chunk to an exact whole 16-bit PCM frame
+                                        val chunk = (maxChunk / frameBytes) * frameBytes
+                                        if (chunk <= 0) break
                                         encInBuf.clear()
                                         encInBuf.put(pcmBytes, offset, chunk)
                                         val ptsUs = (encodedFramesTotal * 1_000_000L) / pcmSampleRate.toLong()
                                         enc.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0)
-                                        encodedFramesTotal += chunk / (2L * pcmChannels)
+                                        encodedFramesTotal += chunk / frameBytes.toLong()
                                         offset += chunk
                                         feedTries = 0
                                     }

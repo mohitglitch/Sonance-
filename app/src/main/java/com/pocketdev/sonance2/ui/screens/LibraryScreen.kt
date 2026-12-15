@@ -2,15 +2,16 @@ package com.pocketdev.sonance2.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -42,6 +43,7 @@ import com.pocketdev.sonance2.data.Playlist
 import com.pocketdev.sonance2.ui.components.FrostedButton
 import com.pocketdev.sonance2.ui.components.FrostedCard
 import com.pocketdev.sonance2.ui.components.PlaylistNameDialog
+import com.pocketdev.sonance2.ui.components.SonanceLayoutTokens
 import com.pocketdev.sonance2.ui.components.TrackArtwork
 import com.pocketdev.sonance2.ui.components.TrackRow
 import com.pocketdev.sonance2.ui.components.frostedGlassSurface
@@ -73,7 +75,6 @@ fun LibraryScreen(
     onAddToQueue: (MusicTrack) -> Unit,
     onRemoveTrackFromPlaylist: (Playlist, MusicTrack) -> Unit,
     onNavigateToSearch: () -> Unit,
-    onNavigateToAiMix: () -> Unit,
     onOpenImportPlaylist: () -> Unit,
     onOpenOfflineLibrary: () -> Unit,
     onOpenSoundCapsule: () -> Unit,
@@ -142,11 +143,10 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Transparent),
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = 52.dp,
-                    bottom = 180.dp
+                contentPadding = SonanceLayoutTokens.mainTabContentPadding(
+                    horizontal = 20.dp,
+                    extraTop = 12.dp,
+                    extraBottom = 182.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -156,10 +156,10 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Library",
-                                style = MaterialTheme.typography.displayLarge,
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                                 color = colors.textPrimary
                             )
                             Text(
@@ -169,43 +169,34 @@ fun LibraryScreen(
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            IconButton(
-                                onClick = {
-                                    haptics.light()
-                                    onNavigateToAiMix()
-                                },
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .frostedGlassSurface(
-                                        shape = RoundedCornerShape(13.dp),
-                                        tintColor = colors.accent,
-                                        tintStrength = 0.08f,
-                                        elevation = 2.dp
-                                    )
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceElevated)
+                                    .border(1.dp, colors.borderSubtle, CircleShape)
+                                    .clickable {
+                                        haptics.light()
+                                        onOpenSettings()
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = "AI Mix Studio", tint = colors.accent)
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    haptics.light()
-                                    onOpenSettings()
-                                },
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .frostedGlassSurface(
-                                        shape = RoundedCornerShape(13.dp),
-                                        elevation = 2.dp
-                                    )
-                            ) {
-                                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = colors.textPrimary)
+                                Icon(
+                                    Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(13.dp))
+                                    .size(40.dp)
+                                    .clip(CircleShape)
                                     .background(colors.accent)
                                     .clickable {
                                         haptics.light()
@@ -213,7 +204,12 @@ fun LibraryScreen(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = "Create playlist", tint = colors.onAccent)
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Create playlist",
+                                    tint = colors.onAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -331,7 +327,7 @@ fun LibraryScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Create playlists manually or generate one with AI Mix Studio",
+                                    text = "Create playlists manually or import from Spotify",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary,
                                     textAlign = TextAlign.Center
@@ -341,20 +337,20 @@ fun LibraryScreen(
                                     FrostedButton(
                                         onClick = { showCreateDialog = true },
                                         primary = true,
-                                        cornerRadius = 14.dp
+                                        cornerRadius = 999.dp
                                     ) {
                                         Icon(Icons.Default.Add, null, tint = colors.onAccent, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Create", color = colors.onAccent, fontWeight = FontWeight.SemiBold)
                                     }
                                     FrostedButton(
-                                        onClick = onNavigateToAiMix,
+                                        onClick = onOpenImportPlaylist,
                                         primary = false,
-                                        cornerRadius = 14.dp
+                                        cornerRadius = 999.dp
                                     ) {
-                                        Icon(Icons.Default.AutoAwesome, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.Link, null, tint = colors.accent, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("AI Mix", color = colors.textPrimary, fontWeight = FontWeight.Medium)
+                                        Text("Import", color = colors.textPrimary, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -768,7 +764,11 @@ private fun DeviceLibraryDetailContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 180.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 176.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
@@ -1002,7 +1002,11 @@ private fun PlaylistDetailContent(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 180.dp),
+            contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 176.dp
+                ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {

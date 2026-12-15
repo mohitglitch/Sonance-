@@ -133,6 +133,14 @@ object AudioQualityResolver {
             else -> "YouTube Music Stream"
         }
 
+        val measurementSource = when {
+            exoBitrateKbps != null || (exoAudioFormat?.sampleRate != null && exoAudioFormat.sampleRate != Format.NO_VALUE) ->
+                AudioMeasurementSource.MEASURED
+            streamBitrateKbps != null || streamInfo?.sampleRateHz != null ->
+                AudioMeasurementSource.REPORTED
+            else -> AudioMeasurementSource.UNKNOWN
+        }
+
         return AudioQualityInfo(
             formatLabel = formatLabel,
             mimeType = rawMime.ifBlank { "Unavailable" },
@@ -145,7 +153,8 @@ object AudioQualityResolver {
             qualityTier = tier,
             selectedPreference = selectedPref,
             networkLabel = if (track.isLocal) "Offline" else networkLabel,
-            sourceLabel = sourceLabel
+            sourceLabel = sourceLabel,
+            measurementSource = measurementSource
         )
     }
 

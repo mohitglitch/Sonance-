@@ -10,9 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -25,9 +25,12 @@ import com.pocketdev.sonance2.util.LocalHaptics
 data class SonanceColors(
     val isDark: Boolean,
     val isAmoled: Boolean,
+    val dynamicColorsActive: Boolean,
+    val liquidGlassEnabled: Boolean,
     val accent: Color,
     val onAccent: Color,
     val accentSoft: Color,
+    val lyricHighlight: Color,
     val backgroundTop: Color,
     val backgroundMid: Color,
     val backgroundBottom: Color,
@@ -49,13 +52,14 @@ data class SonanceColors(
     val animationsEnabled: Boolean
 )
 
-val LocalSonanceColors = staticCompositionLocalOf {
+val LocalSonanceColors = compositionLocalOf {
     buildSonancePalette(
         isDark = true,
         isAmoled = false,
         accent = Color(AppSettings.DEFAULT_ACCENT_COLOR_ARGB),
         frostedIntensity = AppSettings.DEFAULT_FROSTED_INTENSITY,
-        animationsEnabled = true
+        animationsEnabled = true,
+        liquidGlassEnabled = true
     )
 }
 
@@ -75,32 +79,44 @@ fun buildSonancePalette(
     isAmoled: Boolean,
     accent: Color,
     frostedIntensity: Float,
-    animationsEnabled: Boolean
+    animationsEnabled: Boolean,
+    liquidGlassEnabled: Boolean = true,
+    dynamicArtworkPalette: DynamicArtworkPalette? = null,
+    dynamicColorsEnabled: Boolean = false
 ): SonanceColors {
-    val safeAccent = accent.copy(alpha = 1f)
+    val useArtwork = dynamicColorsEnabled && dynamicArtworkPalette?.isFromArtwork == true
+    val safeAccent = (if (useArtwork) dynamicArtworkPalette!!.accent else accent).copy(alpha = 1f)
     val onAccent = contrastOnColor(safeAccent)
     val accentSoft = if (isDark) {
-        lerp(safeAccent, Color(0xFF94A3B8), 0.48f)
+        lerp(safeAccent, Color(0xFF94A3B8), 0.44f)
     } else {
-        lerp(safeAccent, Color(0xFF64748B), 0.42f)
+        lerp(safeAccent, Color(0xFF64748B), 0.40f)
+    }
+    val lyricHi = when {
+        useArtwork -> dynamicArtworkPalette!!.lyricHighlight
+        isDark -> lerp(safeAccent, Color.White, 0.35f)
+        else -> lerp(safeAccent, Color(0xFF0F172A), 0.25f)
     }
 
     return when {
         isDark && isAmoled -> SonanceColors(
             isDark = true,
             isAmoled = true,
+            dynamicColorsActive = useArtwork,
+            liquidGlassEnabled = liquidGlassEnabled,
             accent = safeAccent,
             onAccent = onAccent,
             accentSoft = accentSoft,
+            lyricHighlight = lyricHi,
             backgroundTop = Color(0xFF000000),
             backgroundMid = Color(0xFF000000),
             backgroundBottom = Color(0xFF000000),
-            surfaceBase = Color(0xFF0B0D10),
-            surfaceElevated = Color(0xFF12151B),
-            surfaceMuted = Color(0xFF1A1E26),
+            surfaceBase = if (useArtwork) lerp(Color(0xFF0B0D10), safeAccent, 0.08f) else Color(0xFF0B0D10),
+            surfaceElevated = if (useArtwork) lerp(Color(0xFF12151B), safeAccent, 0.11f) else Color(0xFF12151B),
+            surfaceMuted = if (useArtwork) lerp(Color(0xFF1A1E26), safeAccent, 0.13f) else Color(0xFF1A1E26),
             frostMist = Color(0x0EFFFFFF),
-            borderSubtle = Color(0x1AFFFFFF),
-            borderMedium = Color(0x2AFFFFFF),
+            borderSubtle = if (useArtwork) lerp(Color(0x1AFFFFFF), safeAccent, 0.20f) else Color(0x1AFFFFFF),
+            borderMedium = if (useArtwork) lerp(Color(0x2AFFFFFF), safeAccent, 0.26f) else Color(0x2AFFFFFF),
             shadowColor = Color.Transparent,
             textPrimary = Color(0xFFFFFFFF),
             textSecondary = Color(0xFFB8C0CC),
@@ -116,18 +132,21 @@ fun buildSonancePalette(
         isDark -> SonanceColors(
             isDark = true,
             isAmoled = false,
+            dynamicColorsActive = useArtwork,
+            liquidGlassEnabled = liquidGlassEnabled,
             accent = safeAccent,
             onAccent = onAccent,
             accentSoft = accentSoft,
-            backgroundTop = Color(0xFF0E1117),
-            backgroundMid = Color(0xFF0C0F15),
-            backgroundBottom = Color(0xFF0A0D12),
-            surfaceBase = Color(0xFF161B23),
-            surfaceElevated = Color(0xFF1D232E),
-            surfaceMuted = Color(0xFF252C38),
+            lyricHighlight = lyricHi,
+            backgroundTop = if (useArtwork) lerp(Color(0xFF0E1117), dynamicArtworkPalette!!.backgroundTop, 0.62f) else Color(0xFF0E1117),
+            backgroundMid = if (useArtwork) lerp(Color(0xFF0C0F15), dynamicArtworkPalette!!.backgroundMid, 0.56f) else Color(0xFF0C0F15),
+            backgroundBottom = if (useArtwork) lerp(Color(0xFF0A0D12), dynamicArtworkPalette!!.backgroundBottom, 0.50f) else Color(0xFF0A0D12),
+            surfaceBase = if (useArtwork) lerp(Color(0xFF161B23), safeAccent, 0.10f) else Color(0xFF161B23),
+            surfaceElevated = if (useArtwork) lerp(Color(0xFF1D232E), safeAccent, 0.13f) else Color(0xFF1D232E),
+            surfaceMuted = if (useArtwork) lerp(Color(0xFF252C38), safeAccent, 0.16f) else Color(0xFF252C38),
             frostMist = Color(0x12FFFFFF),
-            borderSubtle = Color(0x16FFFFFF),
-            borderMedium = Color(0x24FFFFFF),
+            borderSubtle = if (useArtwork) lerp(Color(0x18FFFFFF), safeAccent, 0.22f) else Color(0x16FFFFFF),
+            borderMedium = if (useArtwork) lerp(Color(0x28FFFFFF), safeAccent, 0.28f) else Color(0x24FFFFFF),
             shadowColor = Color.Transparent,
             textPrimary = Color(0xFFF5F7FA),
             textSecondary = Color(0xFFB3BCC9),
@@ -143,18 +162,21 @@ fun buildSonancePalette(
         else -> SonanceColors(
             isDark = false,
             isAmoled = false,
+            dynamicColorsActive = useArtwork,
+            liquidGlassEnabled = liquidGlassEnabled,
             accent = safeAccent,
             onAccent = onAccent,
             accentSoft = accentSoft,
-            backgroundTop = Color(0xFFF3F5F8),
-            backgroundMid = Color(0xFFEEF1F6),
-            backgroundBottom = Color(0xFFE8EDF4),
-            surfaceBase = Color(0xFFFDFEFF),
-            surfaceElevated = Color(0xFFFFFFFF),
-            surfaceMuted = Color(0x140F172A),
+            lyricHighlight = lyricHi,
+            backgroundTop = if (useArtwork) lerp(Color(0xFFF3F5F8), dynamicArtworkPalette!!.backgroundTop, 0.72f) else Color(0xFFF3F5F8),
+            backgroundMid = if (useArtwork) lerp(Color(0xFFEEF1F6), dynamicArtworkPalette!!.backgroundMid, 0.68f) else Color(0xFFEEF1F6),
+            backgroundBottom = if (useArtwork) lerp(Color(0xFFE8EDF4), dynamicArtworkPalette!!.backgroundBottom, 0.64f) else Color(0xFFE8EDF4),
+            surfaceBase = if (useArtwork) lerp(Color(0xFFFDFEFF), safeAccent, 0.05f) else Color(0xFFFDFEFF),
+            surfaceElevated = if (useArtwork) lerp(Color(0xFFFFFFFF), safeAccent, 0.03f) else Color(0xFFFFFFFF),
+            surfaceMuted = if (useArtwork) safeAccent.copy(alpha = 0.10f) else Color(0x140F172A),
             frostMist = Color(0xC0FFFFFF),
-            borderSubtle = Color(0x160F172A),
-            borderMedium = Color(0x24475569),
+            borderSubtle = if (useArtwork) safeAccent.copy(alpha = 0.16f) else Color(0x160F172A),
+            borderMedium = if (useArtwork) safeAccent.copy(alpha = 0.26f) else Color(0x24475569),
             shadowColor = Color(0x0D0F172A),
             textPrimary = Color(0xFF0F172A),
             textSecondary = Color(0xFF475569),
@@ -172,6 +194,7 @@ fun buildSonancePalette(
 @Composable
 fun SonanceTheme(
     settings: AppSettings = AppSettings(),
+    currentArtworkUrl: String? = null,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -182,49 +205,62 @@ fun SonanceTheme(
     }
     val isAmoled = isDark && settings.amoledDarkEnabled
 
-    val rawPalette = remember(
+    val baseManualPalette = remember(
         isDark,
         isAmoled,
         settings.accentColorArgb,
         settings.frostedIntensity,
-        settings.animationsEnabled
+        settings.animationsEnabled,
+        settings.liquidGlassEnabled
     ) {
         buildSonancePalette(
             isDark = isDark,
             isAmoled = isAmoled,
             accent = Color(settings.accentColorArgb),
             frostedIntensity = settings.frostedIntensity,
-            animationsEnabled = settings.animationsEnabled
+            animationsEnabled = settings.animationsEnabled,
+            liquidGlassEnabled = settings.liquidGlassEnabled,
+            dynamicArtworkPalette = null,
+            dynamicColorsEnabled = false
         )
     }
 
-    val animDuration = if (settings.animationsEnabled) 240 else 0
-    val animSpec = tween<Color>(durationMillis = animDuration)
+    // Extract artwork palette ONLY when Dynamic Colors is ON (restores manual palette immediately when OFF!)
+    val extractedArtworkPalette = rememberDynamicArtworkPalette(
+        artworkUrl = if (settings.dynamicColorsEnabled) currentArtworkUrl else null,
+        fallbackOverride = baseManualPalette
+    )
 
-    val accent by animateColorAsState(rawPalette.accent, animSpec, label = "accent")
-    val onAccent by animateColorAsState(rawPalette.onAccent, animSpec, label = "onAccent")
-    val accentSoft by animateColorAsState(rawPalette.accentSoft, animSpec, label = "accentSoft")
-    val bgTop by animateColorAsState(rawPalette.backgroundTop, animSpec, label = "bgTop")
-    val bgMid by animateColorAsState(rawPalette.backgroundMid, animSpec, label = "bgMid")
-    val bgBottom by animateColorAsState(rawPalette.backgroundBottom, animSpec, label = "bgBottom")
-    val surfaceBase by animateColorAsState(rawPalette.surfaceBase, animSpec, label = "surfaceBase")
-    val surfaceElevated by animateColorAsState(rawPalette.surfaceElevated, animSpec, label = "surfaceElevated")
-    val textPrimary by animateColorAsState(rawPalette.textPrimary, animSpec, label = "textPrimary")
-    val textSecondary by animateColorAsState(rawPalette.textSecondary, animSpec, label = "textSecondary")
-    val textTertiary by animateColorAsState(rawPalette.textTertiary, animSpec, label = "textTertiary")
+    val rawPalette = remember(
+        baseManualPalette,
+        extractedArtworkPalette,
+        settings.dynamicColorsEnabled
+    ) {
+        buildSonancePalette(
+            isDark = isDark,
+            isAmoled = isAmoled,
+            accent = Color(settings.accentColorArgb),
+            frostedIntensity = settings.frostedIntensity,
+            animationsEnabled = settings.animationsEnabled,
+            liquidGlassEnabled = settings.liquidGlassEnabled,
+            dynamicArtworkPalette = extractedArtworkPalette,
+            dynamicColorsEnabled = settings.dynamicColorsEnabled
+        )
+    }
+
+    // Smoothly transition accent & artwork tint shifts using SonanceMotion, while keeping
+    // Dark <-> Light flips atomic so no screen ever shows half-dark / half-light frames.
+    val paletteSpec = SonanceMotion.paletteColorSpec(settings.animationsEnabled)
+    val accent by animateColorAsState(rawPalette.accent, paletteSpec, label = "accent")
+    val onAccent by animateColorAsState(rawPalette.onAccent, paletteSpec, label = "onAccent")
+    val accentSoft by animateColorAsState(rawPalette.accentSoft, paletteSpec, label = "accentSoft")
+    val lyricHi by animateColorAsState(rawPalette.lyricHighlight, paletteSpec, label = "lyricHi")
 
     val animatedPalette = rawPalette.copy(
         accent = accent,
         onAccent = onAccent,
         accentSoft = accentSoft,
-        backgroundTop = bgTop,
-        backgroundMid = bgMid,
-        backgroundBottom = bgBottom,
-        surfaceBase = surfaceBase,
-        surfaceElevated = surfaceElevated,
-        textPrimary = textPrimary,
-        textSecondary = textSecondary,
-        textTertiary = textTertiary
+        lyricHighlight = lyricHi
     )
 
     val materialScheme = if (isDark) {

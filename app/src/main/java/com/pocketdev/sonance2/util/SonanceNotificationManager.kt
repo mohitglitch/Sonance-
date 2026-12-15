@@ -16,13 +16,11 @@ import com.pocketdev.sonance2.R
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Native Android notification manager for AI playlist completion/failure,
- * playlist imports, and offline downloads. Deduplicates notifications by operation ID
- * and routes taps directly to the relevant playlist/screen even on cold start.
+ * Native Android notification manager for playlist imports and offline downloads.
+ * Deduplicates notifications by operation ID and routes taps directly to the relevant screen.
  */
 object SonanceNotificationManager {
 
-    const val CHANNEL_AI_PLAYLISTS = "sonance_ai_playlists"
     const val CHANNEL_IMPORTS = "sonance_imports"
     const val CHANNEL_DOWNLOADS = "sonance_downloads"
 
@@ -35,14 +33,6 @@ object SonanceNotificationManager {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
-
-        val aiChannel = NotificationChannel(
-            CHANNEL_AI_PLAYLISTS,
-            "AI Playlists",
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "Notifications when AI-generated playlists finish processing"
-        }
 
         val importChannel = NotificationChannel(
             CHANNEL_IMPORTS,
@@ -60,7 +50,7 @@ object SonanceNotificationManager {
             description = "Notifications for completed or failed offline audio downloads"
         }
 
-        manager.createNotificationChannels(listOf(aiChannel, importChannel, downloadChannel))
+        manager.createNotificationChannels(listOf(importChannel, downloadChannel))
     }
 
     fun canPostNotifications(context: Context): Boolean {
@@ -77,73 +67,6 @@ object SonanceNotificationManager {
             }
         }
         return NotificationManagerCompat.from(context).areNotificationsEnabled()
-    }
-
-    fun notifyAiPlaylistReady(
-        context: Context,
-        generationId: String,
-        playlistTitle: String,
-        trackCount: Int,
-        savedPlaylistId: String? = null
-    ) {
-        val dedupeKey = "ai_ready_$generationId"
-        if (!sentKeys.add(dedupeKey)) return
-        if (!canPostNotifications(context)) return
-        ensureChannels(context)
-
-        val route = if (!savedPlaylistId.isNullOrBlank()) "library" else "ai_mix"
-        val pendingIntent = buildTapIntent(
-            context = context,
-            requestCode = dedupeKey.hashCode(),
-            route = route,
-            playlistId = savedPlaylistId
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_AI_PLAYLISTS)
-            .setSmallIcon(R.drawable.logo)
-            .setContentTitle("Your playlist is ready!")
-            .setContentText("Your \"$playlistTitle\" playlist ($trackCount tracks) has been generated. Tap to explore.")
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    "Your \"$playlistTitle\" playlist ($trackCount verified tracks) has been generated. Tap to explore."
-                )
-            )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        postSafely(context, dedupeKey.hashCode(), notification)
-    }
-
-    fun notifyAiPlaylistFailed(
-        context: Context,
-        generationId: String,
-        reason: String
-    ) {
-        val dedupeKey = "ai_failed_$generationId"
-        if (!sentKeys.add(dedupeKey)) return
-        if (!canPostNotifications(context)) return
-        ensureChannels(context)
-
-        val pendingIntent = buildTapIntent(
-            context = context,
-            requestCode = dedupeKey.hashCode(),
-            route = "ai_mix",
-            playlistId = null
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_AI_PLAYLISTS)
-            .setSmallIcon(R.drawable.logo)
-            .setContentTitle("AI playlist generation could not finish")
-            .setContentText(reason)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        postSafely(context, dedupeKey.hashCode(), notification)
     }
 
     fun notifyImportCompleted(

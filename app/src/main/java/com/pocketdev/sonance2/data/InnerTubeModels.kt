@@ -87,6 +87,13 @@ enum class QualityTier(val label: String) {
     UNAVAILABLE("Quality Unavailable")
 }
 
+enum class AudioMeasurementSource(val label: String) {
+    MEASURED("Measured from decoder"),
+    REPORTED("Reported by stream/file"),
+    ESTIMATED("Estimated"),
+    UNKNOWN("Unverified")
+}
+
 data class AudioQualityInfo(
     val formatLabel: String,
     val mimeType: String,
@@ -99,26 +106,28 @@ data class AudioQualityInfo(
     val qualityTier: QualityTier = QualityTier.UNAVAILABLE,
     val selectedPreference: StreamingQualityPref = StreamingQualityPref.AUTOMATIC,
     val networkLabel: String = "",
-    val sourceLabel: String = ""
+    val sourceLabel: String = "",
+    val measurementSource: AudioMeasurementSource = AudioMeasurementSource.UNKNOWN,
+    val higherQualityAvailable: Boolean = false
 ) {
     fun shortBadgeText(): String {
         val parts = mutableListOf<String>()
-        if (qualityTier != QualityTier.UNAVAILABLE) {
-            parts.add(qualityTier.label)
-        } else if (formatLabel != "Unavailable") {
-            parts.add(formatLabel)
-        } else {
-            return "Quality metadata unavailable"
-        }
         if (formatLabel.isNotBlank() && formatLabel != "Unavailable") {
             parts.add(formatLabel)
+        } else if (qualityTier != QualityTier.UNAVAILABLE) {
+            parts.add(qualityTier.label)
+        } else {
+            return "Audio • Metadata unavailable"
         }
         bitrateKbps?.let { parts.add("$it kbps") }
-        sampleRateKhz?.let { sr ->
-            val formatted = if (sr % 1f == 0f) "${sr.toInt()} kHz" else String.format("%.1f kHz", sr)
-            parts.add(formatted)
+        if (isLossless == true) {
+            bitDepth?.let { parts.add("${it}-bit") }
+            sampleRateKhz?.let { sr ->
+                val formatted = if (sr % 1f == 0f) "${sr.toInt()} kHz" else String.format("%.1f kHz", sr)
+                parts.add(formatted)
+            }
         }
-        return parts.joinToString(" • ")
+        return parts.joinToString(" · ")
     }
 }
 
@@ -133,7 +142,8 @@ data class StreamInfo(
     val bitDepth: Int? = null,
     val channelCount: Int? = null,
     val isLossless: Boolean? = null,
-    val contentLengthBytes: Long? = null
+    val contentLengthBytes: Long? = null,
+    val verifiedReachable: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("audioUrl", audioUrl)
@@ -141,6 +151,7 @@ data class StreamInfo(
         put("bitrate", bitrate)
         put("userAgent", userAgent)
         put("isHls", isHls)
+        put("verifiedReachable", verifiedReachable)
         if (!codec.isNullOrBlank()) put("codec", codec)
         if (sampleRateHz != null) put("sampleRateHz", sampleRateHz)
         if (bitDepth != null) put("bitDepth", bitDepth)
@@ -166,7 +177,8 @@ data class StreamInfo(
                     bitDepth = obj.optInt("bitDepth", -1).takeIf { it > 0 },
                     channelCount = obj.optInt("channelCount", -1).takeIf { it > 0 },
                     isLossless = if (obj.has("isLossless")) obj.optBoolean("isLossless") else null,
-                    contentLengthBytes = obj.optLong("contentLengthBytes", -1L).takeIf { it > 0L }
+                    contentLengthBytes = obj.optLong("contentLengthBytes", -1L).takeIf { it > 0L },
+                    verifiedReachable = obj.optBoolean("verifiedReachable", false)
                 )
             } catch (_: Exception) {
                 null

@@ -117,18 +117,42 @@ object HapticManager {
     /** Light crisp tap for ordinary buttons, chips, and track cards. */
     fun light() {
         if (!canPerform(HapticCategory.BUTTON)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            SettingsRepository.settings.value.hapticIntensity == HapticIntensity.STANDARD
+        ) {
+            runCatching {
+                vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+                return
+            }
+        }
         vibrateOneShot(scaledDuration(14L), scaledAmplitude(72))
     }
 
     /** Medium tactile confirmation for important actions (play, save, apply, delete). */
     fun medium() {
         if (!canPerform(HapticCategory.BUTTON)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            SettingsRepository.settings.value.hapticIntensity == HapticIntensity.STANDARD
+        ) {
+            runCatching {
+                vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+                return
+            }
+        }
         vibrateOneShot(scaledDuration(26L), scaledAmplitude(145))
     }
 
-    /** Subtle tick for toggles, sliders, and tab navigation switches. */
+    /** Subtle tick for toggles, sliders, lyric seek, and tab navigation switches. */
     fun selection() {
         if (!canPerform(HapticCategory.NAVIGATION)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            SettingsRepository.settings.value.hapticIntensity == HapticIntensity.STANDARD
+        ) {
+            runCatching {
+                vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                return
+            }
+        }
         vibrateOneShot(scaledDuration(11L), scaledAmplitude(58))
     }
 

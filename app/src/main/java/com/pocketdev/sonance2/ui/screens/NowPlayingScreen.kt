@@ -3,6 +3,7 @@ package com.pocketdev.sonance2.ui.screens
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -12,6 +13,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -23,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Download
@@ -49,8 +53,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -62,8 +69,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import com.pocketdev.sonance2.data.AudioQualityInfo
+import com.pocketdev.sonance2.data.LyricsDisplayMode
+import com.pocketdev.sonance2.data.LyricsProviderPref
 import com.pocketdev.sonance2.data.MusicTrack
 import com.pocketdev.sonance2.data.QualityTier
+import com.pocketdev.sonance2.data.StreamingQualityPref
 import com.pocketdev.sonance2.data.SubtitleTrackOption
 import com.pocketdev.sonance2.data.TrackDownloadActionState
 import com.pocketdev.sonance2.data.TrackDownloadUiState
@@ -71,7 +81,14 @@ import com.pocketdev.sonance2.data.VideoStreamOption
 import com.pocketdev.sonance2.player.LyricsUiState
 import com.pocketdev.sonance2.player.PlayerState
 import com.pocketdev.sonance2.player.RepeatMode
+import com.pocketdev.sonance2.player.SleepTimerMode
+import com.pocketdev.sonance2.player.SleepTimerState
 import com.pocketdev.sonance2.player.StreamFailureState
+import com.pocketdev.sonance2.ui.components.AnimatedFavoriteButton
+import com.pocketdev.sonance2.ui.components.AnimatedPlayPauseButton
+import com.pocketdev.sonance2.ui.components.AnimatedSkipButton
+import com.pocketdev.sonance2.ui.components.AnimatedTrackMetadata
+import com.pocketdev.sonance2.ui.components.FlowLyricsPanel
 import com.pocketdev.sonance2.ui.components.FrostedCard
 import com.pocketdev.sonance2.ui.components.FrostedGlassBackdrop
 import com.pocketdev.sonance2.ui.components.QueueSheet
@@ -79,7 +96,14 @@ import com.pocketdev.sonance2.ui.components.TrackArtwork
 import com.pocketdev.sonance2.ui.components.TrackSourceBadge
 import com.pocketdev.sonance2.ui.components.VideoPlayerStage
 import com.pocketdev.sonance2.ui.components.frostedGlassSurface
+import com.pocketdev.sonance2.ui.components.liquidGlassBackdropEffect
+import com.pocketdev.sonance2.ui.components.liquidGlassBackdropSource
+import com.pocketdev.sonance2.ui.components.liquidGlassSurface
+import com.pocketdev.sonance2.ui.components.rememberLiquidGlassBackdropState
+import com.pocketdev.sonance2.ui.theme.SonanceMotion
 import com.pocketdev.sonance2.ui.theme.SonanceTheme
+import com.pocketdev.sonance2.ui.theme.contrastOnColor
+import com.pocketdev.sonance2.ui.theme.rememberDynamicArtworkPalette
 import com.pocketdev.sonance2.util.LocalHaptics
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -90,6 +114,8 @@ fun NowPlayingScreen(
     exoPlayer: ExoPlayer?,
     isFavorite: Boolean,
     lyricsAutoScroll: Boolean,
+    lyricsDisplayMode: LyricsDisplayMode = LyricsDisplayMode.FLOW,
+    selectedLyricsProvider: LyricsProviderPref = LyricsProviderPref.AUTO,
     trackDownloadState: TrackDownloadUiState,
     onPlayPause: () -> Unit,
     onSeek: (Float) -> Unit,
@@ -115,18 +141,68 @@ fun NowPlayingScreen(
     onSearchAlternatives: () -> Unit,
     onSelectAlternative: (MusicTrack) -> Unit,
     onRetryLyrics: () -> Unit,
+    onSelectLyricsProvider: (LyricsProviderPref) -> Unit = {},
+    onSelectLyricsDisplayMode: (LyricsDisplayMode) -> Unit = {},
+    onSelectStreamQuality: (StreamingQualityPref) -> Unit = {},
+    onUpgradeStreamQuality: () -> Unit = {},
+    onStartSleepTimerMinutes: (Int, Int) -> Unit = { _, _ -> },
+    onStartSleepTimerEndOfTrack: (Int) -> Unit = {},
+    onStartSleepTimerEndOfPlaylist: (Int) -> Unit = {},
+    onPauseSleepTimer: () -> Unit = {},
+    onResumeSleepTimer: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
+    onSetSleepFadeOut: (Int) -> Unit = {},
+    onCollapseDragDelta: ((Float) -> Unit)? = null,
+    onCollapseDragEnd: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val colors = SonanceTheme.colors
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val track = playerState.currentTrack ?: return
+
+    // Respect app-wide Dynamic Colors toggle: when OFF, preserve user's manually selected palette!
+    val motionEnabled = SonanceMotion.effectiveAnimationsEnabled()
+    val paletteSpec = SonanceMotion.paletteColorSpec(motionEnabled)
+    val rawDynamic = rememberDynamicArtworkPalette(
+        artworkUrl = if (colors.dynamicColorsActive) track.thumbnailUrl else null
+    )
+    val dynAccent by animateColorAsState(
+        if (colors.dynamicColorsActive) rawDynamic.accent else colors.accent,
+        paletteSpec,
+        label = "npAccent"
+    )
+    val dynBgTop by animateColorAsState(
+        if (colors.dynamicColorsActive) rawDynamic.backgroundTop else colors.backgroundTop,
+        paletteSpec,
+        label = "npBgTop"
+    )
+    val dynBgMid by animateColorAsState(
+        if (colors.dynamicColorsActive) rawDynamic.backgroundMid else colors.backgroundMid,
+        paletteSpec,
+        label = "npBgMid"
+    )
+    val dynBgBottom by animateColorAsState(
+        if (colors.dynamicColorsActive) rawDynamic.backgroundBottom else colors.backgroundBottom,
+        paletteSpec,
+        label = "npBgBot"
+    )
+    val dynLyricHi by animateColorAsState(
+        if (colors.dynamicColorsActive) rawDynamic.lyricHighlight else colors.lyricHighlight,
+        paletteSpec,
+        label = "npLyricHi"
+    )
+    val dynOnAccent = remember(dynAccent) { contrastOnColor(dynAccent) }
+
     var showLyrics by remember { mutableStateOf(false) }
+    var isFullScreenLyrics by remember { mutableStateOf(false) }
     var isFullScreenVideo by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showDownloadPolicyDialog by remember { mutableStateOf(false) }
     var showAlternativesDialog by remember { mutableStateOf(false) }
+    var headerDragY by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(playerState.video.unavailableReason) {
         val reason = playerState.video.unavailableReason
@@ -144,7 +220,12 @@ fun NowPlayingScreen(
     var isDragging by remember(track.videoId) { mutableStateOf(false) }
     var dragProgress by remember(track.videoId) { mutableFloatStateOf(0f) }
 
-    val displayedProgress = if (isDragging) dragProgress else playerState.progress.coerceIn(0f, 1f)
+    val smoothPlaybackProgress by animateFloatAsState(
+        targetValue = playerState.progress.coerceIn(0f, 1f),
+        animationSpec = SonanceMotion.floatSpec(motionEnabled, durationMs = 220),
+        label = "npSeekSmooth"
+    )
+    val displayedProgress = if (isDragging) dragProgress else smoothPlaybackProgress
     val displayedPositionMs = if (isDragging && playerState.duration > 0L) {
         (dragProgress * playerState.duration).toLong()
     } else {
@@ -185,6 +266,10 @@ fun NowPlayingScreen(
     BackHandler {
         if (isFullScreenVideo) {
             isFullScreenVideo = false
+        } else if (isFullScreenLyrics) {
+            isFullScreenLyrics = false
+        } else if (showSleepTimerSheet) {
+            showSleepTimerSheet = false
         } else if (showAlternativesDialog) {
             showAlternativesDialog = false
         } else if (showDownloadPolicyDialog) {
@@ -201,25 +286,153 @@ fun NowPlayingScreen(
     }
 
     if (isFullScreenVideo && playerState.video.isVideoMode) {
-        VideoPlayerStage(
-            exoPlayer = exoPlayer,
-            videoState = playerState.video,
-            isPlaying = playerState.isPlaying,
-            currentPositionMs = displayedPositionMs,
-            durationMs = playerState.duration,
-            isFullScreen = true,
-            onToggleFullScreen = { isFullScreenVideo = false },
-            onPlayPause = onPlayPause,
-            onSeekMs = onSeekMs,
-            onSelectQuality = onSelectVideoQuality,
-            onSelectSubtitle = onSelectSubtitle,
-            modifier = Modifier.fillMaxSize()
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            VideoPlayerStage(
+                exoPlayer = exoPlayer,
+                videoState = playerState.video,
+                isPlaying = playerState.isPlaying,
+                currentPositionMs = displayedPositionMs,
+                durationMs = playerState.duration,
+                isFullScreen = true,
+                onToggleFullScreen = { isFullScreenVideo = false },
+                onPlayPause = onPlayPause,
+                onSeekMs = onSeekMs,
+                onSelectQuality = onSelectVideoQuality,
+                onSelectSubtitle = onSelectSubtitle,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         return
     }
 
+    // Local GPU RenderNode backdrop inside Now Playing so glass cards & floating playback
+    // controls refract the live album artwork & dynamic gradient directly behind them!
+    val nowPlayingBackdrop = rememberLiquidGlassBackdropState("SonanceNowPlayingBg")
+
     Box(modifier = Modifier.fillMaxSize()) {
-        FrostedGlassBackdrop()
+        // Non-visual clickable backdrop so empty-area taps inside Now Playing never fall through
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        )
+
+        // Dynamic album-art adaptive backdrop recorded into local RenderNode for real glass refraction
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .liquidGlassBackdropSource(
+                    state = nowPlayingBackdrop,
+                    enabled = colors.liquidGlassEnabled
+                )
+        ) {
+            if (colors.dynamicColorsActive && rawDynamic.isFromArtwork && track.thumbnailUrl.isNotBlank()) {
+                TrackArtwork(
+                    imageUrl = track.thumbnailUrl,
+                    contentDescription = null,
+                    fallbackIcon = Icons.Default.MusicNote,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassBackdropEffect(
+                            enabled = colors.liquidGlassEnabled,
+                            blurRadiusDp = 44.dp,
+                            refractionStrengthPx = 6.0f
+                        )
+                        .alpha(if (colors.isDark) 0.30f else 0.16f)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    dynBgTop.copy(alpha = if (colors.isDark) 0.86f else 0.88f),
+                                    dynBgMid.copy(alpha = if (colors.isDark) 0.92f else 0.94f),
+                                    dynBgBottom.copy(alpha = if (colors.isDark) 0.97f else 0.98f)
+                                )
+                            )
+                        )
+                )
+            } else {
+                FrostedGlassBackdrop()
+            }
+        }
+
+        // Full-screen Flow Lyrics overlay mode
+        if (isFullScreenLyrics && showLyrics) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = {
+                        haptics.medium()
+                        onPlayPause()
+                    }) {
+                        Icon(
+                            if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play/Pause",
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
+                FlowLyricsPanel(
+                    lyricsState = playerState.lyrics,
+                    currentPositionMs = displayedPositionMs,
+                    autoScrollEnabled = lyricsAutoScroll,
+                    displayMode = lyricsDisplayMode,
+                    dynamicAccent = dynAccent,
+                    lyricHighlight = dynLyricHi,
+                    isFullScreen = true,
+                    selectedProviderPref = selectedLyricsProvider,
+                    onSelectDisplayMode = onSelectLyricsDisplayMode,
+                    onToggleFullScreen = { isFullScreenLyrics = false },
+                    onSeekMs = onSeekMs,
+                    onRetry = onRetryLyrics,
+                    onSelectProvider = onSelectLyricsProvider,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+            return
+        }
 
         Column(
             modifier = Modifier
@@ -229,10 +442,32 @@ fun NowPlayingScreen(
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top bar
+            // Top bar with continuous swipe-down-to-collapse gesture
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .pointerInput(track.videoId) {
+                        detectVerticalDragGestures(
+                            onDragStart = { headerDragY = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                headerDragY += dragAmount
+                                onCollapseDragDelta?.invoke(dragAmount)
+                            },
+                            onDragEnd = {
+                                if (onCollapseDragEnd != null) {
+                                    onCollapseDragEnd()
+                                } else if (headerDragY > 56f) {
+                                    haptics.light()
+                                    onBack()
+                                }
+                                headerDragY = 0f
+                            },
+                            onDragCancel = {
+                                onCollapseDragEnd?.invoke()
+                                headerDragY = 0f
+                            }
+                        )
+                    }
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -254,15 +489,19 @@ fun NowPlayingScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Now Playing",
+                        text = if (playerState.sleepTimer.isActive) {
+                            "Sleep • ${playerState.sleepTimer.formattedRemaining()}"
+                        } else {
+                            "Now Playing"
+                        },
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.textSecondary
+                        color = if (playerState.sleepTimer.isActive) dynAccent else colors.textSecondary
                     )
                     if (!playerState.queueTitle.isNullOrBlank()) {
                         Text(
                             text = playerState.queueTitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.accent,
+                            color = dynAccent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -270,39 +509,65 @@ fun NowPlayingScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = {
-                        haptics.selection()
-                        val nextVideo = !playerState.video.isVideoMode
-                        if (nextVideo) showLyrics = false
-                        onSetVideoMode(nextVideo)
-                    }) {
+                    IconButton(
+                        onClick = {
+                            haptics.light()
+                            showSleepTimerSheet = true
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Bedtime,
+                            contentDescription = "Sleep timer",
+                            tint = if (playerState.sleepTimer.isActive) dynAccent else colors.textSecondary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.selection()
+                            val nextVideo = !playerState.video.isVideoMode
+                            if (nextVideo) showLyrics = false
+                            onSetVideoMode(nextVideo)
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(
                             Icons.Default.Videocam,
                             contentDescription = if (playerState.video.isVideoMode) "Switch to audio mode" else "Switch to video mode",
-                            tint = if (playerState.video.isVideoMode) colors.accent else colors.textSecondary
+                            tint = if (playerState.video.isVideoMode) dynAccent else colors.textSecondary,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
-                    IconButton(onClick = {
-                        haptics.selection()
-                        showLyrics = !showLyrics
-                        if (showLyrics && playerState.video.isVideoMode) {
-                            onSetVideoMode(false)
-                        }
-                    }) {
+                    IconButton(
+                        onClick = {
+                            haptics.selection()
+                            showLyrics = !showLyrics
+                            if (showLyrics && playerState.video.isVideoMode) {
+                                onSetVideoMode(false)
+                            }
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(
                             Icons.Default.Lyrics,
-                            contentDescription = if (showLyrics) "Show artwork" else "Show lyrics",
-                            tint = if (showLyrics) colors.accent else colors.textSecondary
+                            contentDescription = if (showLyrics) "Show artwork" else "Show Flow Lyrics",
+                            tint = if (showLyrics) dynAccent else colors.textSecondary,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
-                    IconButton(onClick = {
-                        haptics.light()
-                        showQueueSheet = true
-                    }) {
+                    IconButton(
+                        onClick = {
+                            haptics.light()
+                            showQueueSheet = true
+                        },
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(
                             Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = "Queue",
-                            tint = colors.textSecondary
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(21.dp)
                         )
                     }
                 }
@@ -320,11 +585,12 @@ fun NowPlayingScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
+                val centerMotionEnabled = SonanceMotion.effectiveAnimationsEnabled()
                 AnimatedContent(
                     targetState = centerMode,
                     transitionSpec = {
-                        val dur = if (colors.animationsEnabled) 200 else 0
-                        fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
+                        SonanceMotion.contentSwapEnter(centerMotionEnabled) togetherWith
+                            SonanceMotion.contentSwapExit(centerMotionEnabled)
                     },
                     label = "artworkLyricsVideo"
                 ) { mode ->
@@ -348,19 +614,17 @@ fun NowPlayingScreen(
                             )
                         }
                         1 -> {
-                            LyricsPanel(
+                            FlowLyricsPanel(
                                 lyricsState = playerState.lyrics,
                                 currentPositionMs = displayedPositionMs,
                                 autoScrollEnabled = lyricsAutoScroll,
-                                downloadState = trackDownloadState,
-                                onDownloadAction = handleDownloadTap,
-                                onCancelDownload = {
-                                    trackDownloadState.downloadId?.let { id ->
-                                        haptics.light()
-                                        onCancelDownload(id)
-                                        Toast.makeText(context, "Download cancelled", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
+                                displayMode = lyricsDisplayMode,
+                                dynamicAccent = dynAccent,
+                                lyricHighlight = dynLyricHi,
+                                isFullScreen = false,
+                                selectedProviderPref = selectedLyricsProvider,
+                                onSelectDisplayMode = onSelectLyricsDisplayMode,
+                                onToggleFullScreen = { isFullScreenLyrics = true },
                                 onSeekMs = {
                                     haptics.selection()
                                     onSeekMs(it)
@@ -369,14 +633,16 @@ fun NowPlayingScreen(
                                     haptics.light()
                                     onRetryLyrics()
                                 },
+                                onSelectProvider = onSelectLyricsProvider,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(vertical = 8.dp)
+                                    .padding(vertical = 6.dp)
                             )
                         }
                         else -> {
                             ArtworkStage(
                                 track = track,
+                                isPlaying = playerState.isPlaying,
                                 hasMultipleTracks = playerState.queue.size > 1,
                                 onSwipeNext = {
                                     haptics.selection()
@@ -402,40 +668,39 @@ fun NowPlayingScreen(
 
             Spacer(Modifier.height(12.dp))
 
-            // Track info + Seekbar inside FrostedCard
-            FrostedCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                elevated = true
+            // Track info + Seekbar inside optical Liquid Glass card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        tintColor = dynAccent,
+                        tintStrength = 0.08f,
+                        elevated = true,
+                        elevation = 6.dp,
+                        backdropState = nowPlayingBackdrop,
+                        refractionStrengthDp = 12.dp,
+                        bezelWidthDp = 24.dp,
+                        microBlurDp = 3.5.dp
+                    )
+                    .padding(horizontal = 18.dp, vertical = 14.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            AnimatedTrackMetadata(
+                                trackKey = track.videoId,
+                                title = track.title,
+                                artist = track.artist,
+                                titleStyle = MaterialTheme.typography.headlineMedium,
+                                artistStyle = MaterialTheme.typography.bodyLarge,
+                                titleColor = colors.textPrimary,
+                                artistColor = colors.textSecondary
                             )
-                            Spacer(Modifier.height(3.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                TrackSourceBadge(isLocal = track.isLocal)
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
+                            Spacer(Modifier.height(4.dp))
+                            TrackSourceBadge(isLocal = track.isLocal)
                         }
 
                         if (track.isLocal && !track.isVideoFile) {
@@ -455,16 +720,12 @@ fun NowPlayingScreen(
                             TrackDownloadButtonIcon(downloadState = trackDownloadState)
                         }
 
-                        IconButton(onClick = {
-                            haptics.selection()
-                            onToggleFavorite(track)
-                        }) {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = if (isFavorite) "Remove from Liked Songs" else "Add to Liked Songs",
-                                tint = if (isFavorite) colors.danger else colors.textSecondary
-                            )
-                        }
+                        AnimatedFavoriteButton(
+                            isFavorite = isFavorite,
+                            onClick = { onToggleFavorite(track) },
+                            buttonSize = 44.dp,
+                            iconSize = 24.dp
+                        )
 
                         IconButton(onClick = {
                             haptics.light()
@@ -546,8 +807,8 @@ fun NowPlayingScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = SliderDefaults.colors(
-                            thumbColor = colors.accent,
-                            activeTrackColor = colors.accent,
+                            thumbColor = dynAccent,
+                            activeTrackColor = dynAccent,
                             inactiveTrackColor = colors.surfaceMuted
                         )
                     )
@@ -567,7 +828,6 @@ fun NowPlayingScreen(
                             color = colors.textSecondary
                         )
                     }
-                }
             }
 
             Spacer(Modifier.height(14.dp))
@@ -600,79 +860,35 @@ fun NowPlayingScreen(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .frostedGlassSurface(
-                            shape = CircleShape,
-                            elevation = 3.dp
-                        )
-                        .clickable {
-                            haptics.light()
-                            onSkipPrevious()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.SkipPrevious,
-                        contentDescription = "Previous",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
+                AnimatedSkipButton(
+                    isNext = false,
+                    onClick = onSkipPrevious,
+                    buttonSize = 52.dp,
+                    iconSize = 30.dp,
+                    tint = colors.textPrimary,
+                    useGlassSurface = true,
+                    backdropState = nowPlayingBackdrop
+                )
 
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(74.dp)
-                ) {
-                    if (playerState.isLoading) {
-                        CircularProgressIndicator(
-                            color = colors.accent,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(64.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(colors.accent)
-                                .clickable {
-                                    haptics.medium()
-                                    onPlayPause()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playerState.isPlaying) "Pause" else "Play",
-                                tint = colors.onAccent,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
-                }
+                AnimatedPlayPauseButton(
+                    isPlaying = playerState.isPlaying,
+                    isLoading = playerState.isLoading,
+                    accentColor = dynAccent,
+                    onAccentColor = dynOnAccent,
+                    onClick = onPlayPause,
+                    buttonSize = 68.dp,
+                    iconSize = 34.dp
+                )
 
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .frostedGlassSurface(
-                            shape = CircleShape,
-                            elevation = 3.dp
-                        )
-                        .clickable {
-                            haptics.light()
-                            onSkipNext()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.SkipNext,
-                        contentDescription = "Next",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
+                AnimatedSkipButton(
+                    isNext = true,
+                    onClick = onSkipNext,
+                    buttonSize = 52.dp,
+                    iconSize = 30.dp,
+                    tint = colors.textPrimary,
+                    useGlassSurface = true,
+                    backdropState = nowPlayingBackdrop
+                )
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(onClick = {
@@ -770,7 +986,42 @@ fun NowPlayingScreen(
     if (showQualitySheet && playerState.audioQuality != null) {
         AudioQualityDetailsDialog(
             quality = playerState.audioQuality,
+            isLocalTrack = track.isLocal,
+            onSelectQuality = { pref ->
+                showQualitySheet = false
+                onSelectStreamQuality(pref)
+            },
+            onUpgradeHighest = {
+                showQualitySheet = false
+                onUpgradeStreamQuality()
+            },
             onDismiss = { showQualitySheet = false }
+        )
+    }
+
+    if (showSleepTimerSheet) {
+        SleepTimerDialog(
+            state = playerState.sleepTimer,
+            onStartMinutes = { mins, fade ->
+                onStartSleepTimerMinutes(mins, fade)
+                showSleepTimerSheet = false
+            },
+            onStartEndOfTrack = { fade ->
+                onStartSleepTimerEndOfTrack(fade)
+                showSleepTimerSheet = false
+            },
+            onStartEndOfPlaylist = { fade ->
+                onStartSleepTimerEndOfPlaylist(fade)
+                showSleepTimerSheet = false
+            },
+            onPause = onPauseSleepTimer,
+            onResume = onResumeSleepTimer,
+            onCancel = {
+                onCancelSleepTimer()
+                showSleepTimerSheet = false
+            },
+            onSetFadeOut = onSetSleepFadeOut,
+            onDismiss = { showSleepTimerSheet = false }
         )
     }
 
@@ -802,6 +1053,7 @@ fun NowPlayingScreen(
 @Composable
 private fun ArtworkStage(
     track: MusicTrack,
+    isPlaying: Boolean,
     hasMultipleTracks: Boolean,
     onSwipeNext: () -> Unit,
     onSwipePrevious: () -> Unit,
@@ -809,14 +1061,21 @@ private fun ArtworkStage(
     onTapVideo: () -> Unit
 ) {
     val colors = SonanceTheme.colors
+    val motionEnabled = SonanceMotion.effectiveAnimationsEnabled()
     val density = LocalDensity.current
     val thresholdPx = with(density) { 88.dp.toPx() }
 
     var rawDragOffset by remember(track.videoId) { mutableFloatStateOf(0f) }
     val animatedOffset by animateFloatAsState(
         targetValue = rawDragOffset,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        animationSpec = SonanceMotion.tactilePressSpring(motionEnabled),
         label = "artworkSwipeOffset"
+    )
+    // Subtle play/pause breathing scale for tactile continuity without affecting tap targets
+    val playbackBreathScale by animateFloatAsState(
+        targetValue = if (!motionEnabled || isPlaying) 1.0f else 0.94f,
+        animationSpec = SonanceMotion.expressiveSpring(motionEnabled),
+        label = "artworkPlaybackScale"
     )
 
     Column(
@@ -848,23 +1107,37 @@ private fun ArtworkStage(
                 .fillMaxWidth(0.78f)
                 .aspectRatio(1f)
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
+                .graphicsLayer {
+                    scaleX = playbackBreathScale
+                    scaleY = playbackBreathScale
+                }
         ) {
-            TrackArtwork(
-                imageUrl = track.thumbnailUrl,
-                contentDescription = track.title,
-                fallbackIcon = if (track.isLocal) Icons.Default.PhoneAndroid else Icons.Default.MusicNote,
-                iconSize = 68.dp,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .frostedGlassSurface(
-                        shape = RoundedCornerShape(26.dp),
-                        elevated = true,
-                        elevation = 8.dp
-                    )
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.surfaceMuted)
-            )
+            AnimatedContent(
+                targetState = track,
+                contentKey = { it.videoId },
+                transitionSpec = {
+                    SonanceMotion.contentSwapEnter(motionEnabled) togetherWith
+                        SonanceMotion.contentSwapExit(motionEnabled)
+                },
+                label = "artworkTrackCrossfade"
+            ) { animatedTrack ->
+                TrackArtwork(
+                    imageUrl = animatedTrack.thumbnailUrl,
+                    contentDescription = animatedTrack.title,
+                    fallbackIcon = if (animatedTrack.isLocal) Icons.Default.PhoneAndroid else Icons.Default.MusicNote,
+                    iconSize = 68.dp,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .frostedGlassSurface(
+                            shape = RoundedCornerShape(26.dp),
+                            elevated = true,
+                            elevation = 8.dp
+                        )
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.surfaceMuted)
+                )
+            }
 
             if (abs(rawDragOffset) > thresholdPx * 0.45f) {
                 val goingNext = rawDragOffset < 0f
@@ -1202,6 +1475,9 @@ private fun formatTime(ms: Long): String {
 @Composable
 private fun AudioQualityDetailsDialog(
     quality: AudioQualityInfo,
+    isLocalTrack: Boolean,
+    onSelectQuality: (StreamingQualityPref) -> Unit,
+    onUpgradeHighest: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val colors = SonanceTheme.colors
@@ -1212,9 +1488,12 @@ private fun AudioQualityDetailsDialog(
             Text("Verified Audio Quality", color = colors.textPrimary, style = MaterialTheme.typography.titleLarge)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                QualityDetailRow("Quality Tier", quality.qualityTier.label)
-                QualityDetailRow("Audio Format", quality.formatLabel)
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QualityDetailRow("Source", quality.sourceLabel.ifBlank { "Unavailable" })
+                QualityDetailRow("Stream Format", quality.formatLabel)
                 QualityDetailRow("Codec", quality.codec ?: "Unavailable")
                 QualityDetailRow("Bitrate", quality.bitrateKbps?.let { "$it kbps" } ?: "Unavailable")
                 QualityDetailRow(
@@ -1223,7 +1502,16 @@ private fun AudioQualityDetailsDialog(
                         if (it % 1f == 0f) "${it.toInt()} kHz" else String.format("%.1f kHz", it)
                     } ?: "Unavailable"
                 )
-                QualityDetailRow("Bit Depth", quality.bitDepth?.let { "$it-bit" } ?: "Unavailable")
+                QualityDetailRow("Bit Depth", quality.bitDepth?.let { "$it-bit" } ?: "Not reported (lossy)")
+                QualityDetailRow(
+                    "Channels",
+                    when (quality.channelCount) {
+                        1 -> "Mono (1 ch)"
+                        2 -> "Stereo (2 ch)"
+                        null -> "Unavailable"
+                        else -> "${quality.channelCount} ch"
+                    }
+                )
                 QualityDetailRow(
                     "Compression",
                     when (quality.isLossless) {
@@ -1232,11 +1520,214 @@ private fun AudioQualityDetailsDialog(
                         null -> "Unavailable"
                     }
                 )
-                QualityDetailRow(
-                    "Selected Preference",
-                    "${quality.selectedPreference.label} (${quality.networkLabel})"
-                )
-                QualityDetailRow("Source", quality.sourceLabel.ifBlank { "Unavailable" })
+                QualityDetailRow("Measurement", quality.measurementSource.label)
+                QualityDetailRow("Preference", "${quality.selectedPreference.label} (${quality.networkLabel})")
+
+                if (!isLocalTrack) {
+                    if (quality.higherQualityAvailable) {
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = onUpgradeHighest,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                        ) {
+                            Text("Switch to Highest Available Stream", color = colors.onAccent)
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Streaming Quality",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.textSecondary
+                    )
+                    val choices = listOf(
+                        StreamingQualityPref.AUTOMATIC to "Auto",
+                        StreamingQualityPref.LOSSLESS to "Highest Available",
+                        StreamingQualityPref.HIGH to "High Quality",
+                        StreamingQualityPref.LOW to "Data Saver"
+                    )
+                    choices.forEach { (pref, label) ->
+                        val active = quality.selectedPreference == pref
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) colors.accent.copy(alpha = 0.16f) else colors.surfaceMuted.copy(alpha = 0.4f))
+                                .clickable { onSelectQuality(pref) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = if (active) colors.accent else colors.textPrimary)
+                            if (active) Text("Active", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = colors.accent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SleepTimerDialog(
+    state: SleepTimerState,
+    onStartMinutes: (Int, Int) -> Unit,
+    onStartEndOfTrack: (Int) -> Unit,
+    onStartEndOfPlaylist: (Int) -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onSetFadeOut: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SonanceTheme.colors
+    var customMinutes by remember { mutableStateOf("20") }
+    var selectedFade by remember(state.fadeOutSeconds) { mutableIntStateOf(state.fadeOutSeconds) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceElevated,
+        title = {
+            Text("Sleep Timer", color = colors.textPrimary, style = MaterialTheme.typography.titleLarge)
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (state.isActive) {
+                    FrostedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 14.dp,
+                        tintColor = colors.accent,
+                        tintStrength = 0.14f,
+                        selected = true
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Active: ${state.formattedRemaining()}" +
+                                    if (state.isPaused) " (Paused)" else if (state.isFadingOut) " (Fading out...)" else "",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = colors.textPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (state.mode == SleepTimerMode.DURATION) {
+                                    OutlinedButton(onClick = if (state.isPaused) onResume else onPause) {
+                                        Text(if (state.isPaused) "Resume" else "Pause", color = colors.accent)
+                                    }
+                                }
+                                OutlinedButton(onClick = onCancel) {
+                                    Text("Cancel Timer", color = colors.danger)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text("Fade-Out Duration", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 10, 20, 30).forEach { sec ->
+                        val active = selectedFade == sec
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) colors.accent.copy(alpha = 0.2f) else colors.surfaceMuted)
+                                .clickable {
+                                    selectedFade = sec
+                                    onSetFadeOut(sec)
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (sec == 0) "Off" else "${sec}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) colors.accent else colors.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                Text("Preset Timers", style = MaterialTheme.typography.labelLarge, color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(15, 30, 45, 60).forEach { mins ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surfaceMuted)
+                                .clickable { onStartMinutes(mins, selectedFade) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("${mins}m", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customMinutes,
+                        onValueChange = { input -> customMinutes = input.filter { it.isDigit() }.take(3) },
+                        label = { Text("Custom minutes") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val mins = customMinutes.toIntOrNull()?.coerceIn(1, 360) ?: 20
+                            onStartMinutes(mins, selectedFade)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                    ) {
+                        Text("Set", color = colors.onAccent)
+                    }
+                }
+
+                HorizontalDivider(color = colors.borderSubtle)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceMuted.copy(alpha = 0.55f))
+                        .clickable { onStartEndOfTrack(selectedFade) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("End of current track", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surfaceMuted.copy(alpha = 0.55f))
+                        .clickable { onStartEndOfPlaylist(selectedFade) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("End of playlist / queue", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                }
             }
         },
         confirmButton = {

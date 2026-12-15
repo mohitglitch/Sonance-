@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.util.Log
+import com.pocketdev.sonance2.util.HapticManager
 import com.pocketdev.sonance2.util.SonanceNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -652,7 +653,12 @@ object OfflineDownloadRepository {
         activeJobs.remove(initialItem.id)?.cancel()
         val job = scope.launch {
             val destFile = File(initialItem.localFilePath)
-            var existingBytes = if (destFile.exists()) destFile.length() else 0L
+            val partFile = File("${initialItem.localFilePath}.part")
+            // Migrate any legacy partial bytes if present
+            if (!partFile.exists() && destFile.exists() && initialItem.status != DownloadStatus.COMPLETED) {
+                runCatching { destFile.renameTo(partFile) }
+            }
+            var existingBytes = if (partFile.exists()) partFile.length() else 0L
             updateItem(initialItem.id) {
                 it.copy(status = DownloadStatus.DOWNLOADING, bytesDownloaded = existingBytes, errorMessage = null)
             }
@@ -685,8 +691,8 @@ object OfflineDownloadRepository {
                     val bodyStream = resp.body?.byteStream()
                         ?: throw IllegalStateException("Empty download response")
 
-                    val raf = RandomAccessFile(destFile, "rw")
-                    raf.use { fileOut ->
+                    // Write safely into temporary .part file first
+                    RandomAccessFile(partFile, "rw").use { fileOut ->
                         if (isResumed) {
                             fileOut.seek(existingBytes)
                         } else {
@@ -721,55 +727,81 @@ object OfflineDownloadRepository {
                                 }
                             }
                         }
+                    }
 
-                        val finalSize = destFile.length()
-                        if (finalSize <= 1024L) {
-                            runCatching { destFile.delete() }
-                            throw IllegalStateException("Downloaded audio file was empty or incomplete")
-                        }
+                    val finalSize = partFile.length()
+                    if (finalSize <= 1024L) {
+                        runCatching { partFile.delete() }
+                        throw IllegalStateException("Downloaded audio file was empty or incomplete")
+                    }
 
-                        // Verify playable audio & extract real embedded tags via MediaMetadataRetriever
-                        val probed = probeDownloadedAudioMetadata(destFile)
-                        if (!probed.isValidAudio) {
-                            runCatching { destFile.delete() }
-                            throw IllegalStateException("Downloaded file is not a valid playable audio file")
-                        }
+                    // Verify playable audio BEFORE atomic promotion to final destination
+                    val probed = probeDownloadedAudioMetadata(partFile)
+                    if (!probed.isValidAudio) {
+                        runCatching { partFile.delete() }
+                        throw IllegalStateException("Downloaded file is not a valid playable audio file")
+                    }
 
-                        updateItem(initialItem.id) { cur ->
-                            cur.copy(
-                                title = cur.title.takeIf { it != "Offline Track" && it != "Offline Audio" }
-                                    ?: probed.title.ifBlank { cur.title },
-                                artist = cur.artist.takeIf { it != "Unknown Artist" }
-                                    ?: probed.artist.ifBlank { cur.artist },
-                                album = cur.album.ifBlank { probed.album },
-                                durationText = cur.durationText.ifBlank { probed.durationText },
-                                bitrateKbps = probed.bitrateKbps,
-                                status = DownloadStatus.COMPLETED,
-                                bytesDownloaded = finalSize,
-                                totalBytes = if (totalBytes > 0L) totalBytes else finalSize,
-                                speedBytesPerSec = 0L,
-                                completedAtMs = System.currentTimeMillis(),
-                                errorMessage = null
-                            )
-                        }
-                        appContext?.let { ctx ->
-                            SonanceNotificationManager.notifyDownloadCompleted(
-                                context = ctx,
-                                downloadKey = initialItem.id,
-                                title = "Download complete",
-                                detail = "${initialItem.title} saved for offline playback"
-                            )
+                    // Atomic move: .part -> final audio file
+                    if (destFile.exists()) runCatching { destFile.delete() }
+                    val promoted = partFile.renameTo(destFile) || runCatching {
+                        partFile.copyTo(destFile, overwrite = true)
+                        partFile.delete()
+                        true
+                    }.getOrDefault(false)
+                    if (!promoted || !destFile.exists()) {
+                        throw IllegalStateException("Could not finalize downloaded audio file on storage")
+                    }
+
+                    updateItem(initialItem.id) { cur ->
+                        cur.copy(
+                            title = cur.title.takeIf { it != "Offline Track" && it != "Offline Audio" }
+                                ?: probed.title.ifBlank { cur.title },
+                            artist = cur.artist.takeIf { it != "Unknown Artist" }
+                                ?: probed.artist.ifBlank { cur.artist },
+                            album = cur.album.ifBlank { probed.album },
+                            durationText = cur.durationText.ifBlank { probed.durationText },
+                            bitrateKbps = probed.bitrateKbps,
+                            status = DownloadStatus.COMPLETED,
+                            bytesDownloaded = finalSize,
+                            totalBytes = if (totalBytes > 0L) totalBytes else finalSize,
+                            speedBytesPerSec = 0L,
+                            completedAtMs = System.currentTimeMillis(),
+                            errorMessage = null
+                        )
+                    }
+                    HapticManager.success()
+                    appContext?.let { ctx ->
+                        SonanceNotificationManager.notifyDownloadCompleted(
+                            context = ctx,
+                            downloadKey = initialItem.id,
+                            title = "Download complete",
+                            detail = "${initialItem.title} saved for offline playback"
+                        )
+                    }
+                    // Non-blocking background sidecar lyrics fetch so Flow Lyrics works 100% offline
+                    val completedTrack = _downloads.value.firstOrNull { it.id == initialItem.id }?.toMusicTrack()
+                    if (completedTrack != null) {
+                        scope.launch {
+                            runCatching {
+                                LyricsRepository.fetchAndSaveSidecarLyricsForDownload(
+                                    track = completedTrack,
+                                    audioFile = destFile
+                                )
+                            }
                         }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                val partial = destFile.takeIf { it.exists() }?.length() ?: 0L
+                HapticManager.error()
+                val partial = partFile.takeIf { it.exists() }?.length() ?: 0L
                 updateItem(initialItem.id) {
                     it.copy(
                         status = DownloadStatus.FAILED,
                         bytesDownloaded = partial,
+                        speedBytesPerSec = 0L,
                         errorMessage = e.localizedMessage ?: "Download failed"
                     )
                 }

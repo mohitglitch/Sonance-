@@ -16,12 +16,18 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.pocketdev.sonance2.data.AudioQualityResolver
 import com.pocketdev.sonance2.data.BackendEnvironment
+import com.pocketdev.sonance2.data.HomeDiscoveryRepository
 import com.pocketdev.sonance2.data.InnerTubeClient
+import com.pocketdev.sonance2.data.LocalAudioRepository
+import com.pocketdev.sonance2.data.LyricsProviderPref
 import com.pocketdev.sonance2.data.LyricsRepository
+import com.pocketdev.sonance2.data.MusicRecommendationEngine
 import com.pocketdev.sonance2.data.MusicTrack
 import com.pocketdev.sonance2.data.PlaylistRepository
+import com.pocketdev.sonance2.data.RadioStation
 import com.pocketdev.sonance2.data.SettingsRepository
 import com.pocketdev.sonance2.data.SoundCapsuleRepository
 import com.pocketdev.sonance2.data.StreamFailureReason
@@ -37,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +62,23 @@ object PlaybackController {
     private val _state = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    val sleepTimer = SleepTimerManager(
+        scope = scope,
+        onSetVolume = { vol -> exoPlayer?.volume = vol.coerceIn(0f, 1f) },
+        onStopPlayback = {
+            exoPlayer?.pause()
+            _state.update { it.copy(isPlaying = false) }
+        }
+    )
+
+    init {
+        scope.launch {
+            sleepTimer.state.collect { timerState ->
+                _state.update { it.copy(sleepTimer = timerState) }
+            }
+        }
+    }
+
     @Volatile
     var activeStreamUserAgent: String = ""
         private set
@@ -69,6 +93,21 @@ object PlaybackController {
     private var queueTitle: String? = null
     private var shuffleEnabled: Boolean = false
     private var repeatMode: RepeatMode = RepeatMode.OFF
+
+    // Continuous endless Radio session state (strictly separated from manual queue playback)
+    private data class ActiveRadioSession(
+        val station: RadioStation,
+        val seenVideoIds: MutableSet<String> = HashSet(),
+        val seenCanonicalKeys: MutableSet<String> = HashSet(),
+        val seenSeedTitles: MutableSet<String> = HashSet(),
+        val failedVideoIds: MutableSet<String> = HashSet(),
+        val usedPivotIds: MutableSet<String> = HashSet(),
+        var batchNumber: Int = 1
+    )
+
+    private var activeRadioSession: ActiveRadioSession? = null
+    private var radioReplenishJob: Job? = null
+    private const val RADIO_REPLENISH_THRESHOLD = 6
 
     private var activeStreamCandidates: List<StreamInfo> = emptyList()
     private var activeCandidateIndex: Int = 0
@@ -86,7 +125,9 @@ object PlaybackController {
     private var lyricsJob: Job? = null
     private var prefetchJob: Job? = null
     private var progressJob: Job? = null
+    private var serviceAttachTimeoutJob: Job? = null
     private var pendingPlayAfterAttach: Boolean = false
+    private var hasAutoRefreshedCurrentTrack: Boolean = false
     private val permanentlyRestrictedCache = mutableMapOf<String, StreamFetchResult.Failure>()
 
     fun getPlayerInstance(): ExoPlayer? = exoPlayer
@@ -101,6 +142,7 @@ object PlaybackController {
                     _state.update {
                         it.copy(
                             isLoading = false,
+                            isPlaying = player.isPlaying,
                             duration = dur,
                             error = null,
                             streamFailure = null
@@ -130,7 +172,11 @@ object PlaybackController {
                     stopProgressUpdates()
                     handleTrackEnded()
                 }
-                Player.STATE_IDLE -> Unit
+                Player.STATE_IDLE -> {
+                    if (playJob?.isActive != true && !pendingPlayAfterAttach) {
+                        _state.update { it.copy(isLoading = false, isPlaying = false) }
+                    }
+                }
             }
         }
 
@@ -153,6 +199,7 @@ object PlaybackController {
         override fun onPlayerError(error: PlaybackException) {
             stopProgressUpdates()
             val track = activeQueue.getOrNull(currentIndex)
+            val resumePosMs = exoPlayer?.currentPosition?.takeIf { it > 2_000L } ?: 0L
             Log.e(
                 TAG,
                 "ExoPlayer error on candidate $activeCandidateIndex/${activeStreamCandidates.size} " +
@@ -163,13 +210,30 @@ object PlaybackController {
                 activeCandidateIndex += 1
                 val nextCandidate = activeStreamCandidates[activeCandidateIndex]
                 Log.i(TAG, "Falling back to stream candidate #$activeCandidateIndex (isHls=${nextCandidate.isHls}, mime=${nextCandidate.mimeType})")
-                playCandidate(track, nextCandidate)
+                playCandidate(track, nextCandidate, startPositionMs = resumePosMs)
                 return
             }
             if (track != null && !track.isLocal) {
+                activeRadioSession?.failedVideoIds?.add(track.videoId)
                 InnerTubeClient.invalidateStreamCache(track.videoId)
+                // Auto-recover from expired / 403 signed YouTube stream URLs once before failing!
+                if (!hasAutoRefreshedCurrentTrack) {
+                    hasAutoRefreshedCurrentTrack = true
+                    Log.i(TAG, "All stream candidates failed for '${track.title}'; auto-refreshing fresh stream URLs (resumePos=${resumePosMs}ms)")
+                    loadAndPlayCurrentTrack(forceRefresh = true, resumePositionMs = resumePosMs)
+                    return
+                }
             }
-            val msg = "This track cannot currently be streamed."
+            val isNetworkError = error.errorCode in listOf(
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+            )
+            val msg = if (isNetworkError) {
+                "Network error during playback. Check your connection and tap Retry."
+            } else {
+                "This track cannot currently be streamed."
+            }
             _state.update {
                 it.copy(
                     isLoading = false,
@@ -179,29 +243,52 @@ object PlaybackController {
                         StreamFailureState(
                             trackVideoId = failed.videoId,
                             userMessage = msg,
-                            reason = StreamFailureReason.UNAVAILABLE,
+                            reason = if (isNetworkError) StreamFailureReason.NETWORK else StreamFailureReason.UNAVAILABLE,
                             isRetryable = true,
                             supportsAlternatives = !failed.isLocal
                         )
                     }
                 )
             }
-            if (track != null && !track.isLocal) {
+            if (track != null && !track.isLocal && !isNetworkError) {
                 searchAlternativesForFailure(track)
             }
         }
     }
 
-    fun ensureConnected(context: Context) {
+    fun ensureConnected(context: Context, forceReconnect: Boolean = false) {
         val app = context.applicationContext
         appContext = app
-        if (controllerFuture == null && exoPlayer == null) {
-            val token = SessionToken(app, ComponentName(app, SonancePlaybackService::class.java))
-            controllerFuture = MediaController.Builder(app, token).buildAsync()
+        if (exoPlayer != null && !forceReconnect) return
+        val existingFuture = controllerFuture
+        if (existingFuture != null && !forceReconnect && !existingFuture.isCancelled && !existingFuture.isDone) {
+            return
         }
+        if (existingFuture != null) {
+            runCatching { MediaController.releaseFuture(existingFuture) }
+            controllerFuture = null
+        }
+        val token = SessionToken(app, ComponentName(app, SonancePlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                try {
+                    future.get()
+                } catch (e: Exception) {
+                    Log.e(TAG, "MediaController connection failed: ${e.message}", e)
+                    if (controllerFuture === future) {
+                        controllerFuture = null
+                    }
+                }
+            },
+            MoreExecutors.directExecutor()
+        )
     }
 
     fun attachPlayer(player: ExoPlayer) {
+        serviceAttachTimeoutJob?.cancel()
+        serviceAttachTimeoutJob = null
         if (exoPlayer === player) return
         exoPlayer?.removeListener(playerListener)
         exoPlayer = player
@@ -220,6 +307,9 @@ object PlaybackController {
             stopProgressUpdates()
             player.removeListener(playerListener)
             exoPlayer = null
+            // Clear stale future so next playback attempt cleanly rebinds & restarts the service!
+            controllerFuture?.let { fut -> runCatching { MediaController.releaseFuture(fut) } }
+            controllerFuture = null
         }
     }
 
@@ -239,7 +329,12 @@ object PlaybackController {
         forceShuffle: Boolean? = null
     ) {
         if (tracks.isEmpty()) return
-        appContext?.let(::ensureConnected)
+        appContext?.let { ensureConnected(it) }
+
+        // Manual playback clears endless radio session cleanly
+        activeRadioSession = null
+        radioReplenishJob?.cancel()
+        radioReplenishJob = null
 
         if (forceShuffle != null) {
             shuffleEnabled = forceShuffle
@@ -260,6 +355,106 @@ object PlaybackController {
         }
 
         loadAndPlayCurrentTrack()
+    }
+
+    /**
+     * Starts a continuous, self-replenishing endless Radio station.
+     * Distinct from manual [playQueue]: automatically fetches and appends verified fresh
+     * recommendations before the upcoming queue gets low, without interrupting playback.
+     */
+    fun startRadioQueue(
+        station: RadioStation,
+        initialTracks: List<MusicTrack>
+    ) {
+        if (initialTracks.isEmpty()) return
+        appContext?.let { ensureConnected(it) }
+        radioReplenishJob?.cancel()
+        radioReplenishJob = null
+
+        val session = ActiveRadioSession(station = station)
+        station.seedTrack?.let { seed ->
+            val fp = MusicRecommendationEngine.canonicalRecordingFingerprint(seed.title, seed.artist)
+            if (fp.canonicalTitle.isNotBlank()) session.seenSeedTitles.add(fp.canonicalTitle)
+            session.seenVideoIds.add(seed.videoId)
+            session.seenCanonicalKeys.add(fp.combinedKey)
+        }
+        initialTracks.forEach { t ->
+            val fp = MusicRecommendationEngine.canonicalRecordingFingerprint(t.title, t.artist)
+            session.seenVideoIds.add(t.videoId)
+            session.seenCanonicalKeys.add(fp.combinedKey)
+        }
+        activeRadioSession = session
+
+        shuffleEnabled = false
+        originalQueue = initialTracks
+        activeQueue = initialTracks
+        queueTitle = station.title
+        currentIndex = 0
+
+        loadAndPlayCurrentTrack()
+        maybeReplenishRadioQueue()
+    }
+
+    private fun maybeReplenishRadioQueue() {
+        val session = activeRadioSession ?: return
+        val remainingUpcoming = (activeQueue.lastIndex - currentIndex).coerceAtLeast(0)
+        if (remainingUpcoming > RADIO_REPLENISH_THRESHOLD) return
+        if (radioReplenishJob?.isActive == true) return
+
+        val snapshotStation = session.station
+        val snapshotQueue = activeQueue.toList()
+        val batchIdx = session.batchNumber
+        val excludedIds = (session.seenVideoIds + session.failedVideoIds).toSet()
+        val excludedKeys = session.seenCanonicalKeys.toSet()
+        val excludedTitles = session.seenSeedTitles.toSet()
+
+        _state.update { it.copy(isReplenishingRadio = true) }
+        radioReplenishJob = scope.launch {
+            try {
+                val recent = PlaylistRepository.recentlyPlayed.value
+                val favArtists = HomeDiscoveryRepository.deriveFavouriteArtists(
+                    recentlyPlayed = recent,
+                    deviceTracks = LocalAudioRepository.tracks.value
+                )
+                val nextTracks = HomeDiscoveryRepository.fetchNextRadioBatch(
+                    station = snapshotStation,
+                    currentQueue = snapshotQueue,
+                    batchIndex = batchIdx,
+                    excludedVideoIds = excludedIds,
+                    excludedCanonicalKeys = excludedKeys,
+                    excludedCanonicalTitles = excludedTitles,
+                    usedPivotIds = session.usedPivotIds,
+                    recentlyPlayed = recent,
+                    favArtists = favArtists
+                )
+                // Only append if the same radio session is still active
+                if (activeRadioSession === session && nextTracks.isNotEmpty()) {
+                    val fresh = nextTracks.filter { t ->
+                        val fp = MusicRecommendationEngine.canonicalRecordingFingerprint(t.title, t.artist)
+                        t.videoId !in session.seenVideoIds &&
+                            t.videoId !in session.failedVideoIds &&
+                            fp.combinedKey !in session.seenCanonicalKeys &&
+                            (fp.canonicalTitle.length < 3 || fp.canonicalTitle !in session.seenSeedTitles)
+                    }
+                    if (fresh.isNotEmpty()) {
+                        fresh.forEach { t ->
+                            val fp = MusicRecommendationEngine.canonicalRecordingFingerprint(t.title, t.artist)
+                            session.seenVideoIds.add(t.videoId)
+                            session.seenCanonicalKeys.add(fp.combinedKey)
+                        }
+                        session.batchNumber += 1
+                        activeQueue = activeQueue + fresh
+                        originalQueue = originalQueue + fresh
+                        publishQueueState()
+                        Log.i(TAG, "Endless Radio '${snapshotStation.title}' appended ${fresh.size} fresh tracks (queue=${activeQueue.size})")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Radio replenishment batch failed: ${e.message}")
+            } finally {
+                _state.update { it.copy(isReplenishingRadio = false) }
+            }
+        }
     }
 
     fun playQueueIndex(index: Int) {
@@ -314,13 +509,14 @@ object PlaybackController {
         if (player == null) {
             if (currentIndex in activeQueue.indices) {
                 pendingPlayAfterAttach = true
-                appContext?.let(::ensureConnected)
+                appContext?.let { ensureConnected(it) }
             }
             return
         }
         if (player.isPlaying) {
             player.pause()
         } else {
+            sleepTimer.onPlaybackResumedByUser()
             if (player.playbackState == Player.STATE_ENDED) {
                 player.seekTo(0)
             }
@@ -375,6 +571,13 @@ object PlaybackController {
 
     fun skipNext() {
         if (activeQueue.isEmpty()) return
+        // Learn from early skips (<25% played or <20s) for smarter recommendations
+        val skippedTrack = activeQueue.getOrNull(currentIndex)
+        val posMs = exoPlayer?.currentPosition ?: 0L
+        val durMs = exoPlayer?.duration ?: 0L
+        if (skippedTrack != null && durMs > 30_000L && posMs in 2_500L..minOf(20_000L, (durMs * 0.25).toLong())) {
+            MusicRecommendationEngine.recordEarlySkip(skippedTrack)
+        }
         when {
             currentIndex < activeQueue.lastIndex -> {
                 currentIndex += 1
@@ -384,6 +587,13 @@ object PlaybackController {
                 currentIndex = 0
                 loadAndPlayCurrentTrack()
             }
+        }
+    }
+
+    fun markTrackNotInterested(track: MusicTrack) {
+        MusicRecommendationEngine.markNotInterested(track)
+        if (_state.value.currentTrack?.videoId == track.videoId && hasNext()) {
+            skipNext()
         }
     }
 
@@ -486,6 +696,72 @@ object PlaybackController {
     fun retryLyrics() {
         val track = activeQueue.getOrNull(currentIndex) ?: return
         loadLyricsForTrack(track, force = true)
+    }
+
+    fun selectLyricsProvider(pref: LyricsProviderPref) {
+        SettingsRepository.setLyricsProviderPref(pref)
+        val track = activeQueue.getOrNull(currentIndex) ?: return
+        loadLyricsForTrack(track, force = true, providerOverride = pref)
+    }
+
+    fun setStreamQualityPreference(pref: StreamingQualityPref) {
+        val onWifi = appContext?.let { BackendEnvironment.isOnWifi(it) } ?: true
+        if (onWifi) {
+            SettingsRepository.setWifiStreamingQuality(pref)
+        } else {
+            SettingsRepository.setMobileStreamingQuality(pref)
+        }
+        activeQualityPref = pref
+        val track = activeQueue.getOrNull(currentIndex) ?: return
+        val player = exoPlayer ?: return
+        if (track.isLocal) return
+        val posMs = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady
+        playJob?.cancel()
+        playJob = scope.launch {
+            when (
+                val res = InnerTubeClient.getStreamCandidates(
+                    track = track,
+                    qualityPref = pref,
+                    forceRefresh = false,
+                    context = appContext
+                )
+            ) {
+                is StreamFetchResult.Success -> {
+                    val best = res.candidates.firstOrNull() ?: return@launch
+                    activeStreamCandidates = res.candidates
+                    activeCandidateIndex = 0
+                    playCandidate(track, best, startPositionMs = posMs, autoPlay = shouldPlay)
+                }
+                is StreamFetchResult.Failure -> Unit
+            }
+        }
+    }
+
+    /**
+     * Checks if a verified higher-bitrate audio candidate is available for the active stream
+     * and switches cleanly while preserving playback position (falls back safely on any error).
+     */
+    fun upgradeToHighestAvailableQuality() {
+        val track = activeQueue.getOrNull(currentIndex) ?: return
+        val player = exoPlayer ?: return
+        if (track.isLocal || activeStreamCandidates.size <= 1) return
+        val current = activeStreamCandidates.getOrNull(activeCandidateIndex)
+        val bestIndex = activeStreamCandidates.indices.maxByOrNull { idx ->
+            val c = activeStreamCandidates[idx]
+            (if (c.isLossless == true) 10_000 else 0) + c.bitrate
+        } ?: return
+        val best = activeStreamCandidates[bestIndex]
+        if (bestIndex == activeCandidateIndex || (current != null && best.bitrate <= current.bitrate && best.isLossless != true)) {
+            return
+        }
+        activeCandidateIndex = bestIndex
+        playCandidate(
+            track = track,
+            streamInfo = best,
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            autoPlay = player.playWhenReady
+        )
     }
 
     fun setVideoMode(enabled: Boolean) {
@@ -661,6 +937,11 @@ object PlaybackController {
     }
 
     private fun handleTrackEnded() {
+        val isLastTrack = currentIndex >= activeQueue.lastIndex
+        if (sleepTimer.handleTrackEnded(isLastTrackInQueue = isLastTrack)) {
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
         val player = exoPlayer
         when {
             repeatMode == RepeatMode.ONE && player != null -> {
@@ -681,7 +962,10 @@ object PlaybackController {
         }
     }
 
-    private fun loadAndPlayCurrentTrack(forceRefresh: Boolean = false) {
+    private fun loadAndPlayCurrentTrack(
+        forceRefresh: Boolean = false,
+        resumePositionMs: Long = 0L
+    ) {
         flushSessionListeningDelta()
         val track = activeQueue.getOrNull(currentIndex) ?: return
         val keepVideoMode = track.isVideoFile || _state.value.video.isVideoMode
@@ -689,9 +973,13 @@ object PlaybackController {
         videoJob?.cancel()
         alternativeJob?.cancel()
         prefetchJob?.cancel()
+        serviceAttachTimeoutJob?.cancel()
         stopProgressUpdates()
         activeStreamCandidates = emptyList()
         activeCandidateIndex = 0
+        if (!forceRefresh) {
+            hasAutoRefreshedCurrentTrack = false
+        }
         currentSessionId = UUID.randomUUID().toString()
         accumulatedSessionListenedMs = 0L
         lastTickRealtimeMs = 0L
@@ -713,12 +1001,14 @@ object PlaybackController {
                 queue = activeQueue,
                 currentIndex = currentIndex,
                 queueTitle = queueTitle,
+                isRadioMode = activeRadioSession != null,
+                radioStationTitle = activeRadioSession?.station?.title,
                 shuffleEnabled = shuffleEnabled,
                 repeatMode = repeatMode,
                 isLoading = true,
                 isPlaying = false,
                 progress = 0f,
-                currentPosition = 0L,
+                currentPosition = resumePositionMs.coerceAtLeast(0L),
                 duration = 0L,
                 error = null,
                 streamFailure = null,
@@ -733,6 +1023,7 @@ object PlaybackController {
         }
 
         loadLyricsForTrack(track, force = false)
+        maybeReplenishRadioQueue()
 
         val knownRestriction = if (!track.isLocal) permanentlyRestrictedCache[track.videoId] else null
         if (knownRestriction != null) {
@@ -742,7 +1033,22 @@ object PlaybackController {
 
         if (exoPlayer == null) {
             pendingPlayAfterAttach = true
-            appContext?.let(::ensureConnected)
+            appContext?.let { ensureConnected(it, forceReconnect = false) }
+            serviceAttachTimeoutJob = scope.launch {
+                delay(12_000L)
+                if (exoPlayer == null && pendingPlayAfterAttach) {
+                    pendingPlayAfterAttach = false
+                    applyStreamFailure(
+                        track,
+                        StreamFetchResult.Failure(
+                            errorMessage = "Playback service did not start in time. Tap Retry to try again.",
+                            reason = StreamFailureReason.UNKNOWN,
+                            isRetryable = true,
+                            supportsAlternatives = false
+                        )
+                    )
+                }
+            }
             return
         }
 
@@ -752,14 +1058,21 @@ object PlaybackController {
         }
 
         playJob = scope.launch {
-            when (
-                val result = InnerTubeClient.getStreamCandidates(
+            val result = withTimeoutOrNull(22_000L) {
+                InnerTubeClient.getStreamCandidates(
                     track = track,
                     qualityPref = activeQualityPref,
                     forceRefresh = forceRefresh,
                     context = appContext
                 )
-            ) {
+            } ?: StreamFetchResult.Failure(
+                errorMessage = "Timed out while loading stream. Check your connection and tap Retry.",
+                reason = StreamFailureReason.NETWORK,
+                isRetryable = true,
+                supportsAlternatives = !track.isLocal
+            )
+
+            when (result) {
                 is StreamFetchResult.Failure -> {
                     if (!result.isRetryable && !track.isLocal) {
                         permanentlyRestrictedCache[track.videoId] = result
@@ -781,7 +1094,7 @@ object PlaybackController {
                     } else if (keepVideoMode) {
                         setVideoMode(true)
                     } else {
-                        playCandidate(track, first)
+                        playCandidate(track, first, startPositionMs = resumePositionMs)
                     }
                 }
             }
@@ -796,6 +1109,9 @@ object PlaybackController {
     ) {
         val player = exoPlayer ?: return
         activeStreamUserAgent = streamInfo.userAgent
+        if (sleepTimer.state.value.mode == SleepTimerMode.OFF) {
+            player.volume = 1f
+        }
 
         val initialQuality = AudioQualityResolver.buildQualityInfo(
             track = track,
@@ -894,7 +1210,12 @@ object PlaybackController {
         }
     }
 
-    private fun loadLyricsForTrack(track: MusicTrack, force: Boolean, durationMs: Long = 0L) {
+    private fun loadLyricsForTrack(
+        track: MusicTrack,
+        force: Boolean,
+        durationMs: Long = 0L,
+        providerOverride: LyricsProviderPref? = null
+    ) {
         val existing = _state.value.lyrics
         if (!force && existing.trackId == track.videoId && (existing.data != null || existing.isLoading)) {
             return
@@ -906,26 +1227,34 @@ object PlaybackController {
                     trackId = track.videoId,
                     isLoading = true,
                     data = null,
-                    error = null
+                    error = null,
+                    providerChecks = emptyList(),
+                    networkFailureOnly = false
                 )
             )
         }
         lyricsJob = scope.launch {
-            val result = LyricsRepository.getLyrics(
+            LyricsRepository.resolveLyricsProgressive(
                 track = track,
                 durationMs = durationMs.takeIf { it > 0L } ?: _state.value.duration,
-                forceRefresh = force
-            )
-            if (_state.value.currentTrack?.videoId == track.videoId) {
-                _state.update {
-                    it.copy(
-                        lyrics = LyricsUiState(
-                            trackId = track.videoId,
-                            isLoading = false,
-                            data = result,
-                            error = if (result == null) "Lyrics not available for this track" else null
+                forceRefresh = force,
+                providerOverride = providerOverride
+            ) { outcome, isFinal ->
+                if (_state.value.currentTrack?.videoId == track.videoId) {
+                    _state.update {
+                        it.copy(
+                            lyrics = LyricsUiState(
+                                trackId = track.videoId,
+                                isLoading = !isFinal,
+                                data = outcome.data ?: it.lyrics.data,
+                                error = if (isFinal && outcome.data == null) {
+                                    outcome.statusMessage ?: "Lyrics not available for this track"
+                                } else null,
+                                providerChecks = outcome.providerChecks,
+                                networkFailureOnly = outcome.networkFailureOnly
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -952,6 +1281,8 @@ object PlaybackController {
                 queue = activeQueue,
                 currentIndex = currentIndex,
                 queueTitle = queueTitle,
+                isRadioMode = activeRadioSession != null,
+                radioStationTitle = activeRadioSession?.station?.title,
                 shuffleEnabled = shuffleEnabled,
                 repeatMode = repeatMode
             )
@@ -1027,13 +1358,17 @@ object PlaybackController {
                 }
             }
         }
+        val higherAvailable = !track.isLocal && activeStreamCandidates.any { cand ->
+            val curRate = stream?.bitrate ?: 0
+            (cand.isLossless == true && stream?.isLossless != true) || (cand.bitrate > curRate + 24)
+        }
         val quality = AudioQualityResolver.buildQualityInfo(
             track = track,
             streamInfo = stream,
             exoAudioFormat = audioFormat,
             selectedPref = activeQualityPref,
             networkLabel = activeNetworkLabel
-        )
+        ).copy(higherQualityAvailable = higherAvailable)
         _state.update { it.copy(audioQuality = quality) }
     }
 

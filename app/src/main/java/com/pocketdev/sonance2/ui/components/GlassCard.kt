@@ -68,21 +68,29 @@ fun FrostedGlassBackdrop(
         0.35f
     }
 
-    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(120.dp)
+    val blurModifier = if (colors.liquidGlassEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.liquidGlassBackdropEffect(
+            enabled = true,
+            blurRadiusDp = 56.dp,
+            refractionStrengthPx = 4.5f
+        )
     } else {
         Modifier
     }
 
     val primaryGlowAlpha = when {
         colors.isAmoled -> 0.0f
-        colors.isDark -> 0.055f
-        else -> 0.085f
+        colors.dynamicColorsActive && colors.isDark -> 0.14f
+        colors.dynamicColorsActive -> 0.16f
+        colors.isDark -> 0.075f
+        else -> 0.105f
     }
     val secondaryGlowAlpha = when {
         colors.isAmoled -> 0.0f
-        colors.isDark -> 0.035f
-        else -> 0.055f
+        colors.dynamicColorsActive && colors.isDark -> 0.09f
+        colors.dynamicColorsActive -> 0.11f
+        colors.isDark -> 0.045f
+        else -> 0.065f
     }
 
     Box(
@@ -166,61 +174,14 @@ fun Modifier.frostedGlassSurface(
     elevated: Boolean = false,
     selected: Boolean = false,
     elevation: Dp = 2.dp
-): Modifier = composed {
-    val colors = SonanceTheme.colors
-    val intensity = colors.frostedIntensity.coerceIn(0.35f, 1.0f)
-    val effectiveTint = tintColor ?: colors.accent
-
-    val baseFillAlpha = when {
-        colors.isAmoled -> if (elevated) 0.96f else 0.93f
-        colors.isDark -> {
-            val minA = if (elevated) 0.88f else 0.83f
-            val maxA = if (elevated) 0.97f else 0.94f
-            minA + (maxA - minA) * intensity
-        }
-        else -> {
-            val minA = if (elevated) 0.84f else 0.79f
-            val maxA = if (elevated) 0.96f else 0.93f
-            minA + (maxA - minA) * intensity
-        }
-    }
-
-    val surfaceSource = if (elevated) colors.surfaceElevated else colors.surfaceBase
-    val tintedBase = lerp(
-        surfaceSource,
-        effectiveTint,
-        if (selected) (tintStrength * 1.4f).coerceAtMost(0.11f) else tintStrength.coerceAtMost(0.05f)
-    )
-
-    val borderColor = when {
-        selected -> effectiveTint.copy(alpha = if (colors.isDark) 0.34f else 0.30f)
-        colors.isAmoled -> Color.White.copy(alpha = 0.11f)
-        colors.isDark -> Color.White.copy(alpha = 0.07f + 0.03f * intensity)
-        else -> Color(0xFF0F172A).copy(alpha = 0.08f + 0.03f * intensity)
-    }
-
-    val resolvedElevation = if (colors.isDark) 0.dp else elevation.coerceAtMost(2.dp)
-
-    val baseModifier = if (resolvedElevation > 0.dp) {
-        this.shadow(
-            elevation = resolvedElevation,
-            shape = shape,
-            ambientColor = colors.shadowColor,
-            spotColor = colors.shadowColor
-        )
-    } else {
-        this
-    }
-
-    baseModifier
-        .clip(shape)
-        .background(tintedBase.copy(alpha = baseFillAlpha))
-        .border(
-            width = if (selected) 1.dp else 0.75.dp,
-            color = borderColor,
-            shape = shape
-        )
-}
+): Modifier = liquidGlassSurface(
+    shape = shape,
+    tintColor = tintColor,
+    tintStrength = tintStrength,
+    elevated = elevated,
+    selected = selected,
+    elevation = elevation
+)
 
 @Composable
 fun FrostedCard(

@@ -31,7 +31,9 @@ import com.pocketdev.sonance2.player.SearchSourceFilter
 import com.pocketdev.sonance2.player.SearchState
 import com.pocketdev.sonance2.ui.components.FrostedButton
 import com.pocketdev.sonance2.ui.components.FrostedCard
+import com.pocketdev.sonance2.ui.components.GlidingPillSegmentedControl
 import com.pocketdev.sonance2.ui.components.SkeletonTrackList
+import com.pocketdev.sonance2.ui.components.SonanceLayoutTokens
 import com.pocketdev.sonance2.ui.components.TrackRow
 import com.pocketdev.sonance2.ui.components.TrackSourceBadge
 import com.pocketdev.sonance2.ui.components.frostedGlassSurface
@@ -57,6 +59,8 @@ fun SearchScreen(
     onPlayNext: (MusicTrack) -> Unit,
     onAddToQueue: (MusicTrack) -> Unit,
     onOpenRingtoneEditor: (MusicTrack) -> Unit,
+    onOneTapDownload: ((MusicTrack) -> Unit)? = null,
+    onNotInterested: ((MusicTrack) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val colors = SonanceTheme.colors
@@ -143,52 +147,25 @@ fun SearchScreen(
             )
         }
 
-        // Source filter bar: All (default), Local, YouTube — never clears search query
+        // Source filter bar: All (default), Local, YouTube — gliding pill, never clears search query
         Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SearchSourceFilter.entries.forEach { filter ->
-                val selected = searchState.sourceFilter == filter
+        GlidingPillSegmentedControl(
+            options = SearchSourceFilter.entries,
+            selectedIndex = SearchSourceFilter.entries.indexOf(searchState.sourceFilter).coerceAtLeast(0),
+            onSelect = { _, filter -> onSelectFilter(filter) },
+            labelProvider = { filter ->
                 val countSuffix = if (searchState.hasSearched) {
                     when (filter) {
                         SearchSourceFilter.ALL -> " (${searchState.localResults.size + searchState.youtubeResults.size})"
                         SearchSourceFilter.LOCAL -> " (${searchState.localResults.size})"
                         SearchSourceFilter.YOUTUBE -> " (${searchState.youtubeResults.size})"
                     }
-                } else {
-                    ""
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .frostedGlassSurface(
-                            shape = RoundedCornerShape(12.dp),
-                            tintColor = if (selected) colors.accent else colors.accentSoft,
-                            tintStrength = if (selected) 0.16f else 0.03f,
-                            selected = selected,
-                            elevation = if (selected) 3.dp else 1.dp
-                        )
-                        .clickable {
-                            haptics.light()
-                            onSelectFilter(filter)
-                        }
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${filter.label}$countSuffix",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) colors.accent else colors.textSecondary,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
+                } else ""
+                "${filter.label}$countSuffix"
+            },
+            height = 38.dp,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
         Spacer(Modifier.height(12.dp))
 
@@ -199,7 +176,7 @@ fun SearchScreen(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        bottom = 180.dp
+                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 176.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -391,7 +368,7 @@ fun SearchScreen(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        bottom = 180.dp
+                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 176.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -542,6 +519,8 @@ fun SearchScreen(
                                     onAddToPlaylist = { onAddToPlaylist(track) },
                                     onPlayNext = { onPlayNext(track) },
                                     onAddToQueue = { onAddToQueue(track) },
+                                    onOneTapDownload = onOneTapDownload?.let { fn -> { fn(track) } },
+                                    onNotInterested = onNotInterested?.let { fn -> { fn(track) } },
                                     showSourceBadge = true
                                 )
                             }

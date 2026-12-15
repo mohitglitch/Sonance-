@@ -40,9 +40,23 @@ object InnerTubeClient {
 
     private val defaultLocalization = Localization("US", "en")
 
+    private const val FALLBACK_BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private enum class StreamProbeOutcome { REACHABLE, REJECTED_HTTP, UNCERTAIN }
+
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    // Dedicated fast probe client (2.5s cap) to prefer a verified stream without stalling or discarding fallbacks
+    private val probeHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .callTimeout(3000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -144,6 +158,77 @@ object InnerTubeClient {
             is YouTubeSearchResult.Failure -> emptyList()
         }
     }
+
+    private val NON_MUSIC_SIDEBAR_KEYWORDS = listOf(
+        "podcast", "interview", "vlog", "gameplay", "walkthrough", "trailer",
+        "full movie", "news ", "breaking news", "comedy sketch", "standup",
+        "stand-up", "unboxing", "review", "tutorial", "reaction", "shorts",
+        "episode ", "ep.", "live stream", "livestream", "prank", "highlights"
+    )
+
+    private fun isLikelyMusicSidebarTrack(track: MusicTrack): Boolean {
+        val titleLower = track.title.lowercase().trim()
+        val artistLower = track.artist.lowercase().trim()
+        if (titleLower.isBlank() || artistLower.isBlank()) return false
+        val combined = "$titleLower $artistLower"
+        if (NON_MUSIC_SIDEBAR_KEYWORDS.any { it in combined }) return false
+        val durSec = MusicRecommendationEngine.parseDurationSeconds(track.duration)
+        if (durSec != null && (durSec < 65 || durSec > 660)) return false
+        return true
+    }
+
+    /**
+     * Fetches genuine YouTube related music tracks for Song Radio and "Similar to Recently Played"
+     * using NewPipeExtractor's `StreamInfo.relatedItems` (cached for 30 minutes), pre-filtering
+     * obvious non-music sidebar items (podcasts, vlogs, shorts, >11m compilations) before slicing.
+     */
+    suspend fun getRelatedTracks(track: MusicTrack, maxResults: Int = 18): List<MusicTrack> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val cacheKey = "np_related_v2_${track.videoId}"
+            val cached = runCatching {
+                val res = CacheManager.getCachedOrFetch(cacheKey, 30 * 60 * 1000L) { null }
+                if (res.isFromCache && !res.isStale && !res.data.isNullOrBlank()) {
+                    MusicTrack.listFromJson(res.data)
+                } else emptyList()
+            }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) return@withContext cached.take(maxResults)
+
+            val fromRelated = if (!track.isLocal && !track.videoId.startsWith("archive_") && track.videoId.length == 11) {
+                runCatching {
+                    val pageUrl = track.streamPageUrl.ifBlank { "https://www.youtube.com/watch?v=${track.videoId}" }
+                    val info = NewPipeStreamInfo.getInfo(ServiceList.YouTube, pageUrl)
+                    mapStreamItems(info.relatedItems)
+                        .filter { it.videoId != track.videoId && isLikelyMusicSidebarTrack(it) }
+                        .take(maxResults)
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            val finalTracks = if (fromRelated.size >= 4) {
+                fromRelated
+            } else {
+                val cleanArtist = track.artist
+                    .replace(" - Topic", "", ignoreCase = true)
+                    .replace(Regex("""\s*vevo$""", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                val query = if (cleanArtist.isNotBlank() && !cleanArtist.equals("Unknown Artist", true)) {
+                    "$cleanArtist songs"
+                } else {
+                    "${track.title} songs"
+                }
+                (fromRelated + search(query).filter(::isLikelyMusicSidebarTrack))
+                    .distinctBy { it.videoId }
+                    .filter { it.videoId != track.videoId }
+                    .take(maxResults)
+            }
+
+            if (finalTracks.isNotEmpty()) {
+                runCatching { CacheManager.putCache(cacheKey, MusicTrack.listToJson(finalTracks)) }
+            }
+            finalTracks
+        }
 
     private fun mapStreamItems(items: List<*>): List<MusicTrack> {
         val seenIds = HashSet<String>()
@@ -406,30 +491,34 @@ object InnerTubeClient {
         }
     }
 
-    private fun orderByQualityPref(
+    internal fun orderByQualityPref(
         candidates: List<StreamInfo>,
         pref: StreamingQualityPref
     ): List<StreamInfo> {
-        val progressiveAudio = candidates.filter { !it.isHls && !it.mimeType.startsWith("video/") }
-        val hls = candidates.filter { it.isHls }
-        val videoFallback = candidates.filter { !it.isHls && it.mimeType.startsWith("video/") }
-
-        val sortedAudio = when (pref) {
-            StreamingQualityPref.LOW -> progressiveAudio.sortedWith(
+        fun sortByPref(list: List<StreamInfo>): List<StreamInfo> = when (pref) {
+            StreamingQualityPref.LOW -> list.sortedWith(
                 compareBy<StreamInfo> {
                     val br = it.bitrate.takeIf { b -> b > 0 } ?: 9999
                     if (br <= 96) 0 else 1
                 }.thenBy { if (it.bitrate > 0) it.bitrate else 9999 }
             )
-            StreamingQualityPref.NORMAL -> progressiveAudio.sortedBy {
+            StreamingQualityPref.NORMAL -> list.sortedBy {
                 val br = if (it.bitrate > 0) it.bitrate else 256
                 kotlin.math.abs(br - 128)
             }
             StreamingQualityPref.HIGH,
             StreamingQualityPref.LOSSLESS,
-            StreamingQualityPref.AUTOMATIC -> progressiveAudio.sortedByDescending { it.bitrate }
+            StreamingQualityPref.AUTOMATIC -> list.sortedByDescending { it.bitrate }
         }
-        return sortedAudio + hls + videoFallback
+
+        val verifiedAudio = sortByPref(candidates.filter { !it.isHls && !it.mimeType.startsWith("video/") && it.verifiedReachable })
+        val unverifiedAudio = sortByPref(candidates.filter { !it.isHls && !it.mimeType.startsWith("video/") && !it.verifiedReachable })
+        val hls = candidates.filter { it.isHls }
+        val videoFallback = candidates.filter { !it.isHls && it.mimeType.startsWith("video/") }
+
+        // Strictly prioritize proven-reachable progressive audio first, then adaptive HLS,
+        // then unverified progressive fallbacks, then muxed video last.
+        return verifiedAudio + hls + unverifiedAudio + videoFallback
     }
 
     fun invalidateStreamCache(videoId: String) {
@@ -466,9 +555,11 @@ object InnerTubeClient {
                     }.thenByDescending { it.averageBitrate }
                 )
 
-            // Verify top progressive candidate(s) with a lightweight range request so dead/403 URLs are skipped early
+            // Fast single-stream reachability check to boost a verified stream without ever
+            // discarding valid progressive fallbacks (ExoPlayer's own HTTP client will try them).
             val verifiedAudio = mutableListOf<StreamInfo>()
             val unverifiedAudio = mutableListOf<StreamInfo>()
+            var probed = false
             for (stream in progressiveAudio) {
                 val itag = stream.itagItem
                 val mime = stream.format?.mimeType ?: "audio/mp4"
@@ -476,7 +567,7 @@ object InnerTubeClient {
                 val sampleRate = itag?.sampleRate?.takeIf { it > 0 }
                 val channels = itag?.audioChannels?.takeIf { it > 0 }
                 val contentLen = itag?.contentLength?.takeIf { it > 0L }
-                val streamInfo = StreamInfo(
+                val baseInfo = StreamInfo(
                     audioUrl = stream.content,
                     mimeType = mime,
                     bitrate = stream.averageBitrate.takeIf { it > 0 } ?: 0,
@@ -486,12 +577,32 @@ object InnerTubeClient {
                     sampleRateHz = sampleRate,
                     channelCount = channels,
                     isLossless = AudioQualityResolver.detectLossless(mime, codec),
-                    contentLengthBytes = contentLen
+                    contentLengthBytes = contentLen,
+                    verifiedReachable = false
                 )
-                if (verifiedAudio.isEmpty() && isStreamReachable(stream.content, streamUa)) {
-                    verifiedAudio.add(streamInfo)
+
+                if (!probed) {
+                    probed = true
+                    when (probeStreamReachability(stream.content, streamUa)) {
+                        StreamProbeOutcome.REACHABLE -> {
+                            verifiedAudio.add(baseInfo.copy(verifiedReachable = true))
+                        }
+                        StreamProbeOutcome.REJECTED_HTTP -> {
+                            if (streamUa != FALLBACK_BROWSER_UA &&
+                                probeStreamReachability(stream.content, FALLBACK_BROWSER_UA) == StreamProbeOutcome.REACHABLE
+                            ) {
+                                verifiedAudio.add(baseInfo.copy(userAgent = FALLBACK_BROWSER_UA, verifiedReachable = true))
+                            } else {
+                                // Keep as unverified fallback rather than discarding — ExoPlayer may still play it
+                                unverifiedAudio.add(baseInfo)
+                            }
+                        }
+                        StreamProbeOutcome.UNCERTAIN -> {
+                            unverifiedAudio.add(baseInfo)
+                        }
+                    }
                 } else {
-                    unverifiedAudio.add(streamInfo)
+                    unverifiedAudio.add(baseInfo)
                 }
             }
             candidates.addAll(verifiedAudio)
@@ -786,19 +897,23 @@ object InnerTubeClient {
         return score
     }
 
-    private fun isStreamReachable(url: String, userAgent: String): Boolean {
+    private fun probeStreamReachability(url: String, userAgent: String): StreamProbeOutcome {
         return try {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
-                .header("Range", "bytes=0-0")
+                .header("Range", "bytes=0-1")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                resp.isSuccessful || resp.code == 206
+            probeHttpClient.newCall(req).execute().use { resp ->
+                when {
+                    resp.isSuccessful || resp.code == 206 -> StreamProbeOutcome.REACHABLE
+                    resp.code == 403 || resp.code == 404 || resp.code == 410 -> StreamProbeOutcome.REJECTED_HTTP
+                    else -> StreamProbeOutcome.UNCERTAIN
+                }
             }
         } catch (_: Exception) {
-            false
+            StreamProbeOutcome.UNCERTAIN
         }
     }
 

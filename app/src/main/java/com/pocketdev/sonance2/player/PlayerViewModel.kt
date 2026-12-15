@@ -2,7 +2,10 @@ package com.pocketdev.sonance2.player
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import com.pocketdev.sonance2.data.LyricsProviderPref
 import com.pocketdev.sonance2.data.MusicTrack
+import com.pocketdev.sonance2.data.RadioStation
+import com.pocketdev.sonance2.data.StreamingQualityPref
 import com.pocketdev.sonance2.data.SubtitleTrackOption
 import com.pocketdev.sonance2.data.VideoStreamOption
 import androidx.media3.exoplayer.ExoPlayer
@@ -33,6 +36,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackController.playQueue(tracks, startIndex, title, forceShuffle)
     }
 
+    fun startRadioQueue(station: RadioStation, initialTracks: List<MusicTrack>) {
+        PlaybackController.startRadioQueue(station, initialTracks)
+    }
+
     fun playQueueIndex(index: Int) = PlaybackController.playQueueIndex(index)
 
     fun addToQueue(track: MusicTrack) = PlaybackController.addToQueue(track)
@@ -61,7 +68,33 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectAlternativeTrack(alternative: MusicTrack) = PlaybackController.selectAlternativeTrack(alternative)
 
+    fun markTrackNotInterested(track: MusicTrack) = PlaybackController.markTrackNotInterested(track)
+
     fun retryLyrics() = PlaybackController.retryLyrics()
+
+    fun selectLyricsProvider(pref: LyricsProviderPref) = PlaybackController.selectLyricsProvider(pref)
+
+    fun setStreamQualityPreference(pref: StreamingQualityPref) = PlaybackController.setStreamQualityPreference(pref)
+
+    fun upgradeToHighestAvailableQuality() = PlaybackController.upgradeToHighestAvailableQuality()
+
+    fun startSleepTimerMinutes(minutes: Int, fadeOutSeconds: Int) =
+        PlaybackController.sleepTimer.startCountdown(minutes, fadeOutSeconds)
+
+    fun startSleepTimerEndOfTrack(fadeOutSeconds: Int) =
+        PlaybackController.sleepTimer.startEndOfTrack(fadeOutSeconds)
+
+    fun startSleepTimerEndOfPlaylist(fadeOutSeconds: Int) =
+        PlaybackController.sleepTimer.startEndOfPlaylist(fadeOutSeconds)
+
+    fun setSleepTimerFadeOut(seconds: Int) =
+        PlaybackController.sleepTimer.setFadeOutSeconds(seconds)
+
+    fun pauseSleepTimer() = PlaybackController.sleepTimer.pauseTimer()
+
+    fun resumeSleepTimer() = PlaybackController.sleepTimer.resumeTimer()
+
+    fun cancelSleepTimer() = PlaybackController.sleepTimer.cancelTimer()
 
     fun getPlayerInstance(): ExoPlayer? = PlaybackController.getPlayerInstance()
 

@@ -2,6 +2,7 @@ package com.pocketdev.sonance2.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
@@ -39,17 +41,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.pocketdev.sonance2.data.AiEngineMode
+import com.pocketdev.sonance2.R
 import com.pocketdev.sonance2.data.AppSettings
-import com.pocketdev.sonance2.data.BackendEnvironment
-import com.pocketdev.sonance2.data.CloudAiUiState
-import com.pocketdev.sonance2.data.CredentialPresenceState
 import com.pocketdev.sonance2.data.HapticIntensity
-import com.pocketdev.sonance2.data.LocalAiModelManager
-import com.pocketdev.sonance2.data.LocalAiUiState
 import com.pocketdev.sonance2.data.LyricsProviderPref
 import com.pocketdev.sonance2.data.SpotifyAuthManager
 import com.pocketdev.sonance2.data.SpotifyAuthState
@@ -57,10 +56,11 @@ import com.pocketdev.sonance2.data.StorageUsageSummary
 import com.pocketdev.sonance2.data.StreamingQualityPref
 import com.pocketdev.sonance2.data.ThemeMode
 import com.pocketdev.sonance2.data.VideoQualityPref
-import com.pocketdev.sonance2.player.BackendHealthStatus
 import com.pocketdev.sonance2.ui.components.AccentColorWheelSheet
 import com.pocketdev.sonance2.ui.components.FrostedButton
 import com.pocketdev.sonance2.ui.components.FrostedCard
+import com.pocketdev.sonance2.ui.components.GlidingPillSegmentedControl
+import com.pocketdev.sonance2.ui.components.LiquidGlassEngine
 import com.pocketdev.sonance2.ui.components.frostedGlassSurface
 import com.pocketdev.sonance2.ui.theme.SonanceTheme
 import com.pocketdev.sonance2.util.HapticManager
@@ -83,15 +83,13 @@ private val DURATION_OPTIONS = listOf(15, 30, 45, 60, 90)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
-    backendStatus: BackendHealthStatus,
-    localAiState: LocalAiUiState,
-    cloudAiState: CloudAiUiState,
-    credentialState: CredentialPresenceState,
     spotifyAuthState: SpotifyAuthState,
     storageSummary: StorageUsageSummary,
     appVersionLabel: String,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAmoledDark: (Boolean) -> Unit,
+    onSetDynamicColors: (Boolean) -> Unit,
+    onSetLiquidGlass: (Boolean) -> Unit,
     onSetAccentColor: (Int) -> Unit,
     onResetAccentColor: () -> Unit,
     onSetFrostedIntensity: (Float) -> Unit,
@@ -107,29 +105,15 @@ fun SettingsScreen(
     onSetVideoCaptions: (Boolean) -> Unit,
     onSetLyricsAutoScroll: (Boolean) -> Unit,
     onSetLyricsProviderPref: (LyricsProviderPref) -> Unit,
-    onSetAiEngineMode: (AiEngineMode) -> Unit,
-    onSetOpenRouterDailyLimit: (Int) -> Unit,
-    onSelectLocalVariant: (String) -> Unit,
-    onDownloadLocalModel: () -> Unit,
-    onCancelLocalDownload: () -> Unit,
-    onDeleteLocalModel: () -> Unit,
-    onUnloadLocalModel: () -> Unit,
-    onSaveOpenRouterKey: (String) -> Unit,
-    onClearOpenRouterKey: () -> Unit,
-    onSelectOpenRouterModel: (String) -> Unit,
-    onRefreshOpenRouterModels: () -> Unit,
-    onSetDefaultDuration: (Int) -> Unit,
     onTogglePreferredGenre: (String) -> Unit,
     onTogglePreferredMood: (String) -> Unit,
     onSetAllowExplicit: (Boolean) -> Unit,
     onSetAvoidRecentlyPlayed: (Boolean) -> Unit,
-    onSetBackendConfig: (String, String?) -> Unit,
-    onClearBackendConfig: () -> Unit,
-    onTestBackend: (String?, String?) -> Unit,
     onSetSpotifyClientId: (String) -> Unit,
     onDisconnectSpotify: () -> Unit,
     onOpenOfflineLibrary: () -> Unit,
     onOpenRingtoneEditor: () -> Unit,
+    onOpenAbout: () -> Unit,
     onClearCache: () -> Unit,
     onClearSearchHistory: () -> Unit,
     onResetAllSettings: () -> Unit,
@@ -141,10 +125,6 @@ fun SettingsScreen(
 
     var showColorWheel by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
-    var showLocalModelDialog by remember { mutableStateOf(false) }
-    var showOpenRouterDialog by remember { mutableStateOf(false) }
-    var backendUrlInput by remember(settings.aiBackendUrl) { mutableStateOf(settings.aiBackendUrl) }
-    var backendTokenInput by remember(settings.aiBackendToken) { mutableStateOf(settings.aiBackendToken) }
     var spotifyClientIdInput by remember(settings.spotifyClientId) { mutableStateOf(settings.spotifyClientId) }
 
     BackHandler(onBack = onBack)
@@ -201,58 +181,27 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // Theme Mode Selector
+                        // Theme Mode Selector (gliding pill)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Theme",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ThemeMode.entries.forEach { mode ->
-                                    val selected = settings.themeMode == mode
-                                    val icon = when (mode) {
+                            GlidingPillSegmentedControl(
+                                options = ThemeMode.entries,
+                                selectedIndex = ThemeMode.entries.indexOf(settings.themeMode).coerceAtLeast(0),
+                                onSelect = { _, mode -> onSetThemeMode(mode) },
+                                labelProvider = { it.label },
+                                iconProvider = { mode ->
+                                    when (mode) {
                                         ThemeMode.SYSTEM -> Icons.Default.SettingsBrightness
                                         ThemeMode.DARK -> Icons.Default.DarkMode
                                         ThemeMode.LIGHT -> Icons.Default.LightMode
                                     }
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .frostedGlassSurface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                tintColor = if (selected) colors.accent else colors.accentSoft,
-                                                tintStrength = if (selected) 0.14f else 0.02f,
-                                                selected = selected,
-                                                elevation = if (selected) 3.dp else 0.dp
-                                            )
-                                            .clickable {
-                                                haptics.selection()
-                                                onSetThemeMode(mode)
-                                            }
-                                            .padding(vertical = 10.dp, horizontal = 8.dp),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            icon,
-                                            contentDescription = null,
-                                            tint = if (selected) colors.accent else colors.textSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (selected) colors.accent else colors.textSecondary
-                                        )
-                                    }
-                                }
-                            }
+                                },
+                                height = 40.dp
+                            )
                         }
 
                         HorizontalDivider(color = colors.borderSubtle)
@@ -265,6 +214,41 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 haptics.selection()
                                 onSetAmoledDark(it)
+                            }
+                        )
+
+                        HorizontalDivider(color = colors.borderSubtle)
+
+                        // Dynamic Colors Toggle (app-wide artwork palette vs manual user accent)
+                        SettingsSwitchRow(
+                            title = "Dynamic Colors",
+                            subtitle = if (settings.dynamicColorsEnabled) {
+                                "Active — extracting tasteful app-wide colors from the currently playing track's artwork"
+                            } else {
+                                "Off — preserving your manually selected accent color and theme palette"
+                            },
+                            checked = settings.dynamicColorsEnabled,
+                            onCheckedChange = {
+                                haptics.selection()
+                                onSetDynamicColors(it)
+                            }
+                        )
+
+                        HorizontalDivider(color = colors.borderSubtle)
+
+                        // Liquid Glass Performance Toggle (honest capability tier + lightweight fallback)
+                        val glassTier = remember { LiquidGlassEngine.hardwareTier }
+                        SettingsSwitchRow(
+                            title = "Liquid Glass Effects",
+                            subtitle = if (settings.liquidGlassEnabled) {
+                                "${glassTier.label} — ${glassTier.detail}"
+                            } else {
+                                "Lightweight fallback active — GPU blur & refraction disabled for maximum battery & low-end smoothness"
+                            },
+                            checked = settings.liquidGlassEnabled,
+                            onCheckedChange = {
+                                haptics.selection()
+                                onSetLiquidGlass(it)
                             }
                         )
 
@@ -289,18 +273,22 @@ fun SettingsScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(colors.accent)
+                                    .background(Color(settings.accentColorArgb))
                                     .border(1.5.dp, colors.borderMedium, CircleShape)
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Accent Color",
+                                    text = "Manual Accent Color",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = "$accentHex • RGB($ar, $ag, $ab)",
+                                    text = if (settings.dynamicColorsEnabled) {
+                                        "$accentHex • Saved & restored immediately when Dynamic Colors is OFF"
+                                    } else {
+                                        "$accentHex • RGB($ar, $ag, $ab)"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textSecondary
                                 )
@@ -334,14 +322,18 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Controls surface frost density and matte opacity",
+                                text = when {
+                                    settings.frostedIntensity < 0.20f -> "Clear optical glass — minimal frost & strong background visibility"
+                                    settings.frostedIntensity < 0.65f -> "Balanced frost density and matte translucency"
+                                    else -> "Dense frosted diffusion with stronger matte opacity"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
                             Slider(
-                                value = settings.frostedIntensity,
+                                value = settings.frostedIntensity.coerceIn(0f, 1f),
                                 onValueChange = { onSetFrostedIntensity(it) },
-                                valueRange = 0.35f..1.0f,
+                                valueRange = 0.0f..1.0f,
                                 colors = SliderDefaults.colors(
                                     thumbColor = colors.accent,
                                     activeTrackColor = colors.accent,
@@ -661,11 +653,11 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. AUDIO & AI PLAYLIST PREFERENCES
+            // 4. DISCOVERY, RADIO & SPOTIFY PREFERENCES
             item {
                 SettingsSectionHeader(
-                    icon = Icons.Default.AutoAwesome,
-                    title = "Audio & AI Playlist Preferences"
+                    icon = Icons.Default.GraphicEq,
+                    title = "Discovery, Radio & Spotify"
                 )
                 Spacer(Modifier.height(8.dp))
                 FrostedCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
@@ -673,48 +665,6 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Default Playlist Duration",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                DURATION_OPTIONS.forEach { mins ->
-                                    val selected = settings.defaultPlaylistDurationMin == mins
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .frostedGlassSurface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                tintColor = if (selected) colors.accent else colors.accentSoft,
-                                                tintStrength = if (selected) 0.14f else 0.02f,
-                                                selected = selected,
-                                                elevation = 0.dp
-                                            )
-                                            .clickable {
-                                                haptics.selection()
-                                                onSetDefaultDuration(mins)
-                                            }
-                                            .padding(vertical = 9.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = "${mins}m",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) colors.accent else colors.textSecondary,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = colors.borderSubtle)
-
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = "Preferred Genres",
@@ -743,7 +693,7 @@ fun SettingsScreen(
 
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Default Moods",
+                                text = "Preferred Moods",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
@@ -769,7 +719,7 @@ fun SettingsScreen(
 
                         SettingsSwitchRow(
                             title = "Allow Explicit Content",
-                            subtitle = "When off, AI & catalog verifier filter out explicit tracks",
+                            subtitle = "When off, recommendations filter out explicit tracks where labeled",
                             checked = settings.allowExplicitContent,
                             onCheckedChange = {
                                 haptics.selection()
@@ -778,8 +728,8 @@ fun SettingsScreen(
                         )
 
                         SettingsSwitchRow(
-                            title = "Avoid Recently Played Tracks",
-                            subtitle = "Exclude songs from your recent listening history when generating mixes",
+                            title = "Avoid Recently Played in Radio",
+                            subtitle = "Prioritize fresh songs over tracks you played recently",
                             checked = settings.avoidRecentlyPlayed,
                             onCheckedChange = {
                                 haptics.selection()
@@ -789,204 +739,7 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = colors.borderSubtle)
 
-                        // Hybrid AI Engine Selection, Local Qwen3 Manager & OpenRouter Free Cloud
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Hybrid AI Engine", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AiEngineMode.entries.forEach { mode ->
-                                    SelectableFrostChip(
-                                        label = mode.label,
-                                        selected = settings.aiEngineMode == mode,
-                                        onClick = {
-                                            haptics.selection()
-                                            onSetAiEngineMode(mode)
-                                        }
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FrostedButton(
-                                    onClick = { showLocalModelDialog = true },
-                                    primary = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = if (localAiState.isModelInstalled) "Local Qwen3 (${LocalAiModelManager.formatBytes(localAiState.installedSizeBytes)})" else "Install Local Qwen3",
-                                        color = colors.textPrimary,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                                FrostedButton(
-                                    onClick = { showOpenRouterDialog = true },
-                                    primary = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = if (credentialState.hasOpenRouterApiKey) "OpenRouter (${cloudAiState.requestsToday}/${settings.openRouterDailyLimit})" else "Configure OpenRouter",
-                                        color = colors.accent,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                            }
-
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Cloud AI Daily Request Limit", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                    Text("${settings.openRouterDailyLimit} / day", style = MaterialTheme.typography.labelMedium, color = colors.accent)
-                                }
-                                Slider(
-                                    value = settings.openRouterDailyLimit.toFloat(),
-                                    onValueChange = { onSetOpenRouterDailyLimit(it.roundToInt()) },
-                                    valueRange = 5f..100f,
-                                    colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent)
-                                )
-                            }
-
-                            Text(
-                                text = "AI Privacy & Billing Safety: Local Qwen3 runs completely offline on your device after optional manual installation. Cloud AI uses OpenRouter free models only (`openrouter/free` or verified $0/$0 `:free` variants) and never falls back to paid models. API keys are encrypted in Android Keystore.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textTertiary
-                            )
-
-                            HorizontalDivider(color = colors.borderSubtle)
-
-                            Text(
-                                text = "Optional Custom Proxy Server (Advanced)",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "Not required for Local Qwen3, direct OpenRouter, or Catalog Fallback. Only enter an HTTPS proxy URL if you intentionally host one for shared team usage.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textSecondary
-                            )
-                            OutlinedTextField(
-                                value = backendUrlInput,
-                                onValueChange = { backendUrlInput = it },
-                                singleLine = true,
-                                label = { Text("Optional Proxy URL (leave blank if unused)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = colors.textPrimary,
-                                    unfocusedTextColor = colors.textPrimary,
-                                    focusedBorderColor = colors.accent,
-                                    unfocusedBorderColor = colors.borderMedium,
-                                    focusedLabelColor = colors.accent,
-                                    unfocusedLabelColor = colors.textSecondary,
-                                    cursorColor = colors.accent
-                                )
-                            )
-                            OutlinedTextField(
-                                value = backendTokenInput,
-                                onValueChange = { backendTokenInput = it },
-                                singleLine = true,
-                                label = { Text("Proxy Access Token (optional)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = colors.textPrimary,
-                                    unfocusedTextColor = colors.textPrimary,
-                                    focusedBorderColor = colors.accent,
-                                    unfocusedBorderColor = colors.borderMedium,
-                                    focusedLabelColor = colors.accent,
-                                    unfocusedLabelColor = colors.textSecondary,
-                                    cursorColor = colors.accent
-                                )
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FrostedButton(
-                                    onClick = {
-                                        if (backendUrlInput.isBlank()) {
-                                            onClearBackendConfig()
-                                            Toast.makeText(context, "Optional proxy cleared", Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            val valid = BackendEnvironment.validateBackendUrl(backendUrlInput)
-                                            if (valid == null) {
-                                                Toast.makeText(context, "Enter a valid http:// or https:// URL", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                onSetBackendConfig(valid, backendTokenInput)
-                                                haptics.medium()
-                                                Toast.makeText(context, "Proxy configuration saved", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    },
-                                    primary = false,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Check, null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Save", color = colors.textPrimary)
-                                }
-                                FrostedButton(
-                                    onClick = { onTestBackend(backendUrlInput, backendTokenInput) },
-                                    primary = true,
-                                    enabled = !backendStatus.isChecking && backendUrlInput.isNotBlank(),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = if (backendStatus.isChecking) "Testing..." else "Test Proxy",
-                                        color = colors.onAccent,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                            if (settings.aiBackendUrl.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        onClearBackendConfig()
-                                        backendUrlInput = ""
-                                        backendTokenInput = ""
-                                    }
-                                ) {
-                                    Text("Clear optional proxy", color = colors.textSecondary)
-                                }
-                            }
-                            backendStatus.message?.let { msg ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(top = 2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (backendStatus.isConnected && backendStatus.aiConfigured) {
-                                            Icons.Default.CloudDone
-                                        } else {
-                                            Icons.Default.CloudOff
-                                        },
-                                        contentDescription = null,
-                                        tint = if (backendStatus.isConnected && backendStatus.aiConfigured) {
-                                            colors.success
-                                        } else {
-                                            colors.danger
-                                        },
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = msg,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (backendStatus.isConnected && backendStatus.aiConfigured) {
-                                            colors.success
-                                        } else {
-                                            colors.danger
-                                        }
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(color = colors.borderSubtle)
-
                             Text("Spotify OAuth (Playlist Import & History Sync)", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
                             OutlinedTextField(
                                 value = spotifyClientIdInput,
@@ -1089,27 +842,60 @@ fun SettingsScreen(
                         HorizontalDivider(color = colors.borderSubtle)
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    haptics.light()
+                                    onOpenAbout()
+                                }
+                                .padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text(
-                                    text = "Sonance",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.logo),
+                                    contentDescription = "Sonance logo",
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(11.dp)),
+                                    contentScale = ContentScale.Crop
                                 )
+                                Column {
+                                    Text(
+                                        text = "About Sonance",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Made with care • GitHub • Support",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
-                                    text = "YouTube Music, Spotify Import, Sound Capsule & AI Mixes",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary
+                                    text = appVersionLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.accent
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open About",
+                                    tint = colors.textTertiary,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Text(
-                                text = appVersionLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.accent
-                            )
                         }
 
                         HorizontalDivider(color = colors.borderSubtle)
@@ -1176,31 +962,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showLocalModelDialog) {
-        LocalModelInstallDialog(
-            localState = localAiState,
-            onSelectVariant = onSelectLocalVariant,
-            onDownload = onDownloadLocalModel,
-            onCancel = onCancelLocalDownload,
-            onDelete = onDeleteLocalModel,
-            onUnload = onUnloadLocalModel,
-            onDismiss = { showLocalModelDialog = false }
-        )
-    }
-
-    if (showOpenRouterDialog) {
-        OpenRouterConfigDialog(
-            cloudState = cloudAiState,
-            credentialState = credentialState,
-            selectedModel = settings.openRouterModel,
-            onSaveKey = onSaveOpenRouterKey,
-            onClearKey = onClearOpenRouterKey,
-            onSelectModel = onSelectOpenRouterModel,
-            onRefreshModels = onRefreshOpenRouterModels,
-            onDismiss = { showOpenRouterDialog = false }
-        )
-    }
-
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -1209,7 +970,7 @@ fun SettingsScreen(
             textContentColor = colors.textSecondary,
             title = { Text("Reset all settings?") },
             text = {
-                Text("This restores theme, accent color, frosted glass intensity, haptic settings, and AI playlist defaults. Your saved playlists are kept.")
+                Text("This restores theme, accent color, frosted glass intensity, haptic settings, and discovery preferences. Your saved playlists are kept.")
             },
             confirmButton = {
                 TextButton(onClick = {

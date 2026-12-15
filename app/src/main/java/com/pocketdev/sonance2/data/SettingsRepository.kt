@@ -55,22 +55,13 @@ enum class VideoQualityPref(val label: String, val maxHeight: Int) {
     }
 }
 
-enum class AiEngineMode(val label: String, val shortLabel: String) {
-    LOCAL_QWEN3("Local AI — Qwen3", "Local Qwen3"),
-    CLOUD_OPENROUTER("Cloud AI — OpenRouter", "OpenRouter"),
-    CATALOG_FALLBACK("Catalog Fallback", "Catalog");
-
-    companion object {
-        fun fromName(name: String?): AiEngineMode =
-            entries.firstOrNull { it.name == name } ?: CATALOG_FALLBACK
-    }
-}
-
 enum class LyricsProviderPref(val label: String) {
-    AUTO("Automatic (Synced first)"),
-    LRCLIB("LRCLIB only"),
-    LYRICS_OVH("Lyrics.ovh fallback"),
-    LOCAL_ONLY("Local .lrc files only");
+    AUTO("Automatic (Best synced first)"),
+    LRCLIB("LRCLIB"),
+    NETEASE("NetEase (Word / Line sync)"),
+    YOUTUBE_CAPTIONS("YouTube Captions"),
+    LYRICS_OVH("Lyrics.ovh"),
+    LOCAL_ONLY("Local .lrc / .ttml only");
 
     companion object {
         fun fromName(name: String?): LyricsProviderPref =
@@ -78,9 +69,22 @@ enum class LyricsProviderPref(val label: String) {
     }
 }
 
+enum class LyricsDisplayMode(val label: String) {
+    FLOW("Flow"),
+    KARAOKE("Karaoke"),
+    MINIMAL("Minimal");
+
+    companion object {
+        fun fromName(name: String?): LyricsDisplayMode =
+            entries.firstOrNull { it.name == name } ?: FLOW
+    }
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val amoledDarkEnabled: Boolean = false,
+    val dynamicColorsEnabled: Boolean = true,
+    val liquidGlassEnabled: Boolean = true,
     val accentColorArgb: Int = DEFAULT_ACCENT_COLOR_ARGB,
     val frostedIntensity: Float = DEFAULT_FROSTED_INTENSITY,
     val animationsEnabled: Boolean = true,
@@ -95,13 +99,7 @@ data class AppSettings(
     val preferredMoods: List<String> = listOf("Focus", "Relaxed"),
     val allowExplicitContent: Boolean = true,
     val avoidRecentlyPlayed: Boolean = true,
-    // Hybrid AI preferences
-    val aiEngineMode: AiEngineMode = AiEngineMode.CATALOG_FALLBACK,
-    val openRouterModel: String = "openrouter/free",
-    val openRouterDailyLimit: Int = 25,
-    val localAiVariantId: String = "qwen3_1_7b_q4_k_m",
-    val localAiContextSize: Int = 2048,
-    // Optional custom proxy (blank by default; no hardcoded 10.0.2.2:8787)
+    // Optional custom Spotify proxy (blank by default; no hardcoded 10.0.2.2:8787)
     val aiBackendUrl: String = BackendEnvironment.defaultUrlForEnvironment(),
     val aiBackendCustomConfigured: Boolean = false,
     val aiBackendToken: String = "",
@@ -113,6 +111,7 @@ data class AppSettings(
     val videoCaptionsEnabled: Boolean = true,
     val lyricsAutoScroll: Boolean = true,
     val lyricsProviderPref: LyricsProviderPref = LyricsProviderPref.AUTO,
+    val lyricsDisplayMode: LyricsDisplayMode = LyricsDisplayMode.FLOW,
     val spotifyClientId: String = ""
 ) {
     companion object {
@@ -130,6 +129,8 @@ object SettingsRepository {
 
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_AMOLED_DARK = "amoled_dark_enabled"
+    private const val KEY_DYNAMIC_COLORS = "dynamic_colors_enabled"
+    private const val KEY_LIQUID_GLASS = "liquid_glass_enabled"
     private const val KEY_ACCENT_ARGB = "accent_argb"
     private const val KEY_FROSTED_INTENSITY = "frosted_intensity"
     private const val KEY_ANIMATIONS_ENABLED = "animations_enabled"
@@ -164,6 +165,7 @@ object SettingsRepository {
     private const val KEY_VIDEO_CAPTIONS = "video_captions_enabled"
     private const val KEY_LYRICS_AUTO_SCROLL = "lyrics_auto_scroll"
     private const val KEY_LYRICS_PROVIDER_PREF = "lyrics_provider_pref"
+    private const val KEY_LYRICS_DISPLAY_MODE = "lyrics_display_mode"
     private const val KEY_SPOTIFY_CLIENT_ID = "spotify_client_id"
 
     private var prefs: SharedPreferences? = null
@@ -194,21 +196,14 @@ object SettingsRepository {
         val effectiveUrl = if (resolved.isInvalidConfig) rawUrl else resolved.activeUrl
         val effectiveCustom = customConfigured && effectiveUrl.isNotBlank()
 
-        val savedOpenRouterModel = sp.getString(KEY_OPENROUTER_MODEL, defaults.openRouterModel)
-            ?.trim()
-            .orEmpty()
-            .let { candidate ->
-                // Enforce strict free-only invariant on load as well
-                if (candidate == "openrouter/free" || candidate.endsWith(":free")) candidate
-                else "openrouter/free"
-            }
-
         return AppSettings(
             themeMode = ThemeMode.fromName(sp.getString(KEY_THEME_MODE, defaults.themeMode.name)),
             amoledDarkEnabled = sp.getBoolean(KEY_AMOLED_DARK, defaults.amoledDarkEnabled),
+            dynamicColorsEnabled = sp.getBoolean(KEY_DYNAMIC_COLORS, defaults.dynamicColorsEnabled),
+            liquidGlassEnabled = sp.getBoolean(KEY_LIQUID_GLASS, defaults.liquidGlassEnabled),
             accentColorArgb = sp.getInt(KEY_ACCENT_ARGB, defaults.accentColorArgb),
             frostedIntensity = sp.getFloat(KEY_FROSTED_INTENSITY, defaults.frostedIntensity)
-                .coerceIn(0.35f, 1.0f),
+                .coerceIn(0.0f, 1.0f),
             animationsEnabled = sp.getBoolean(KEY_ANIMATIONS_ENABLED, defaults.animationsEnabled),
             hapticsEnabled = sp.getBoolean(KEY_HAPTICS_ENABLED, defaults.hapticsEnabled),
             hapticIntensity = HapticIntensity.fromName(
@@ -232,16 +227,6 @@ object SettingsRepository {
             ),
             allowExplicitContent = sp.getBoolean(KEY_ALLOW_EXPLICIT, defaults.allowExplicitContent),
             avoidRecentlyPlayed = sp.getBoolean(KEY_AVOID_RECENT, defaults.avoidRecentlyPlayed),
-            aiEngineMode = AiEngineMode.fromName(
-                sp.getString(KEY_AI_ENGINE_MODE, defaults.aiEngineMode.name)
-            ),
-            openRouterModel = savedOpenRouterModel,
-            openRouterDailyLimit = sp.getInt(KEY_OPENROUTER_DAILY_LIMIT, defaults.openRouterDailyLimit)
-                .coerceIn(5, 200),
-            localAiVariantId = sp.getString(KEY_LOCAL_AI_VARIANT, defaults.localAiVariantId)
-                ?.takeIf { it.isNotBlank() } ?: defaults.localAiVariantId,
-            localAiContextSize = sp.getInt(KEY_LOCAL_AI_CTX, defaults.localAiContextSize)
-                .coerceIn(1024, 4096),
             aiBackendUrl = effectiveUrl,
             aiBackendCustomConfigured = effectiveCustom,
             aiBackendToken = sp.getString(KEY_AI_BACKEND_TOKEN, "")?.trim().orEmpty(),
@@ -262,6 +247,9 @@ object SettingsRepository {
             lyricsProviderPref = LyricsProviderPref.fromName(
                 sp.getString(KEY_LYRICS_PROVIDER_PREF, defaults.lyricsProviderPref.name)
             ),
+            lyricsDisplayMode = LyricsDisplayMode.fromName(
+                sp.getString(KEY_LYRICS_DISPLAY_MODE, defaults.lyricsDisplayMode.name)
+            ),
             spotifyClientId = sp.getString(KEY_SPOTIFY_CLIENT_ID, "")?.trim().orEmpty()
         )
     }
@@ -276,16 +264,20 @@ object SettingsRepository {
 
     fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }
     fun setAmoledDarkEnabled(enabled: Boolean) = update { it.copy(amoledDarkEnabled = enabled) }
+    fun setDynamicColorsEnabled(enabled: Boolean) = update { it.copy(dynamicColorsEnabled = enabled) }
+    fun setLiquidGlassEnabled(enabled: Boolean) = update { it.copy(liquidGlassEnabled = enabled) }
     fun setAccentColor(argb: Int) = update { it.copy(accentColorArgb = argb) }
     fun resetAccentColor() = update { it.copy(accentColorArgb = AppSettings.DEFAULT_ACCENT_COLOR_ARGB) }
     fun setFrostedIntensity(intensity: Float) =
-        update { it.copy(frostedIntensity = intensity.coerceIn(0.35f, 1.0f)) }
+        update { it.copy(frostedIntensity = intensity.coerceIn(0.0f, 1.0f)) }
     fun setAnimationsEnabled(enabled: Boolean) = update { it.copy(animationsEnabled = enabled) }
 
     fun resetAppearanceToDefault() = update {
         it.copy(
             themeMode = ThemeMode.SYSTEM,
             amoledDarkEnabled = false,
+            dynamicColorsEnabled = true,
+            liquidGlassEnabled = true,
             accentColorArgb = AppSettings.DEFAULT_ACCENT_COLOR_ARGB,
             frostedIntensity = AppSettings.DEFAULT_FROSTED_INTENSITY,
             animationsEnabled = true
@@ -320,47 +312,6 @@ object SettingsRepository {
     fun setAllowExplicitContent(allow: Boolean) = update { it.copy(allowExplicitContent = allow) }
     fun setAvoidRecentlyPlayed(avoid: Boolean) = update { it.copy(avoidRecentlyPlayed = avoid) }
 
-    fun setAiEngineMode(mode: AiEngineMode) = update { it.copy(aiEngineMode = mode) }
-
-    fun setOpenRouterModel(modelId: String) {
-        val clean = modelId.trim()
-        // Strictly reject any non-free model ID
-        if (clean != "openrouter/free" && !clean.endsWith(":free")) return
-        update { it.copy(openRouterModel = clean) }
-    }
-
-    fun setOpenRouterDailyLimit(limit: Int) =
-        update { it.copy(openRouterDailyLimit = limit.coerceIn(5, 200)) }
-
-    fun setLocalAiVariantId(variantId: String) =
-        update { it.copy(localAiVariantId = variantId.trim().ifBlank { "qwen3_1_7b_q4_k_m" }) }
-
-    fun setLocalAiContextSize(ctx: Int) =
-        update { it.copy(localAiContextSize = ctx.coerceIn(1024, 4096)) }
-
-    fun setAiBackendConfig(url: String, token: String? = null) {
-        val clean = url.trim().trimEnd('/')
-        update { cur ->
-            cur.copy(
-                aiBackendUrl = clean,
-                aiBackendCustomConfigured = clean.isNotBlank(),
-                aiBackendToken = token?.trim() ?: cur.aiBackendToken
-            )
-        }
-    }
-
-    fun setAiBackendUrl(url: String) = setAiBackendConfig(url, null)
-
-    fun clearAiBackendConfig() {
-        update {
-            it.copy(
-                aiBackendUrl = "",
-                aiBackendCustomConfigured = false,
-                aiBackendToken = ""
-            )
-        }
-    }
-
     fun setWifiStreamingQuality(pref: StreamingQualityPref) = update { it.copy(wifiStreamingQuality = pref) }
     fun setMobileStreamingQuality(pref: StreamingQualityPref) = update { it.copy(mobileStreamingQuality = pref) }
     fun setDownloadQuality(pref: StreamingQualityPref) = update { it.copy(downloadQuality = pref) }
@@ -368,6 +319,7 @@ object SettingsRepository {
     fun setVideoCaptionsEnabled(enabled: Boolean) = update { it.copy(videoCaptionsEnabled = enabled) }
     fun setLyricsAutoScroll(enabled: Boolean) = update { it.copy(lyricsAutoScroll = enabled) }
     fun setLyricsProviderPref(pref: LyricsProviderPref) = update { it.copy(lyricsProviderPref = pref) }
+    fun setLyricsDisplayMode(mode: LyricsDisplayMode) = update { it.copy(lyricsDisplayMode = mode) }
     fun setSpotifyClientId(clientId: String) = update { it.copy(spotifyClientId = clientId.trim()) }
 
     fun resetAllSettings() {
@@ -382,6 +334,8 @@ object SettingsRepository {
         prefs?.edit()?.apply {
             putString(KEY_THEME_MODE, s.themeMode.name)
             putBoolean(KEY_AMOLED_DARK, s.amoledDarkEnabled)
+            putBoolean(KEY_DYNAMIC_COLORS, s.dynamicColorsEnabled)
+            putBoolean(KEY_LIQUID_GLASS, s.liquidGlassEnabled)
             putInt(KEY_ACCENT_ARGB, s.accentColorArgb)
             putFloat(KEY_FROSTED_INTENSITY, s.frostedIntensity)
             putBoolean(KEY_ANIMATIONS_ENABLED, s.animationsEnabled)
@@ -396,11 +350,6 @@ object SettingsRepository {
             putString(KEY_PREFERRED_MOODS, encodeStringList(s.preferredMoods))
             putBoolean(KEY_ALLOW_EXPLICIT, s.allowExplicitContent)
             putBoolean(KEY_AVOID_RECENT, s.avoidRecentlyPlayed)
-            putString(KEY_AI_ENGINE_MODE, s.aiEngineMode.name)
-            putString(KEY_OPENROUTER_MODEL, s.openRouterModel)
-            putInt(KEY_OPENROUTER_DAILY_LIMIT, s.openRouterDailyLimit)
-            putString(KEY_LOCAL_AI_VARIANT, s.localAiVariantId)
-            putInt(KEY_LOCAL_AI_CTX, s.localAiContextSize)
             putString(KEY_AI_BACKEND_URL, s.aiBackendUrl)
             putBoolean(KEY_AI_BACKEND_CUSTOM, s.aiBackendCustomConfigured)
             putString(KEY_AI_BACKEND_TOKEN, s.aiBackendToken)
@@ -411,6 +360,7 @@ object SettingsRepository {
             putBoolean(KEY_VIDEO_CAPTIONS, s.videoCaptionsEnabled)
             putBoolean(KEY_LYRICS_AUTO_SCROLL, s.lyricsAutoScroll)
             putString(KEY_LYRICS_PROVIDER_PREF, s.lyricsProviderPref.name)
+            putString(KEY_LYRICS_DISPLAY_MODE, s.lyricsDisplayMode.name)
             putString(KEY_SPOTIFY_CLIENT_ID, s.spotifyClientId)
             apply()
         }

@@ -64,9 +64,18 @@ fun QueueSheet(
                         color = colors.textPrimary
                     )
                     Text(
-                        text = playerState.queueTitle ?: "${playerState.queue.size} tracks in queue",
+                        text = if (playerState.isRadioMode) {
+                            val stationName = playerState.radioStationTitle ?: playerState.queueTitle ?: "Radio"
+                            if (playerState.isReplenishingRadio) {
+                                "$stationName • Endless Radio • Finding more tracks..."
+                            } else {
+                                "$stationName • Endless Radio • Auto-refilling"
+                            }
+                        } else {
+                            playerState.queueTitle ?: "${playerState.queue.size} tracks in queue"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
+                        color = if (playerState.isRadioMode) colors.accent else colors.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
