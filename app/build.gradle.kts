@@ -20,6 +20,36 @@ android {
         buildConfigField("String", "DEFAULT_BACKEND_URL", "\"$configuredBackendUrl\"")
     }
 
+    // Release APK signing (credentials supplied by GitHub Actions)
+    val releaseStoreFile = System.getenv("SONANCE_KEYSTORE_PATH")
+    val releaseStorePassword = System.getenv("SONANCE_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("SONANCE_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("SONANCE_KEY_PASSWORD")
+
+    signingConfigs {
+        create("release") {
+            if (!releaseStoreFile.isNullOrBlank()) {
+                storeFile = file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            if (
+                !releaseStoreFile.isNullOrBlank() &&
+                !releaseStorePassword.isNullOrBlank() &&
+                !releaseKeyAlias.isNullOrBlank() &&
+                !releaseKeyPassword.isNullOrBlank()
+            ) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
