@@ -38,6 +38,9 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".test"
+        }
         getByName("release") {
             if (
                 !releaseStoreFile.isNullOrBlank() &&
