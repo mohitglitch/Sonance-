@@ -529,7 +529,7 @@ fun SettingsScreen(
 
                         SettingsSwitchRow(
                             title = "Native Notifications",
-                            subtitle = "Notify when AI playlists, imports, or offline downloads finish",
+                            subtitle = "Notify when imports or offline downloads finish",
                             checked = settings.notificationsEnabled,
                             onCheckedChange = {
                                 haptics.selection()

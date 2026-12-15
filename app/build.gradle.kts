@@ -109,8 +109,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.json:json:20231013")
 
-    // Prebuilt llama.cpp Android AAR (arm64-v8a + x86_64, Qwen3-compatible GGUF runtime)
-    implementation("net.ladenthin:llama-android:6.0.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")

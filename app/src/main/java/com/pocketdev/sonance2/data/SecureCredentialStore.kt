@@ -15,14 +15,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 data class CredentialPresenceState(
-    val hasOpenRouterApiKey: Boolean = false,
-    val openRouterKeyHint: String = "",
     val hasGeniusApiToken: Boolean = false
 )
 
 /**
  * Hardware-backed Android Keystore (AES-256-GCM) credential vault for user-supplied API keys
- * (OpenRouter API key, optional Genius API token).
+ * (optional Genius API token).
  *
  * Security invariants:
  * - Never embeds any secret in source code, BuildConfig, or APK resources.
@@ -35,7 +33,6 @@ object SecureCredentialStore {
     private const val KEYSTORE_ALIAS = "sonance_user_secrets_aes_v1"
     private const val ENC_PREFIX = "enc_gcm_v1:"
 
-    private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
     private const val KEY_GENIUS_TOKEN = "genius_api_token"
 
     private var prefs: SharedPreferences? = null
@@ -52,29 +49,6 @@ object SecureCredentialStore {
             publishStateLocked()
         }
     }
-
-    fun setOpenRouterApiKey(rawKey: String) {
-        val clean = rawKey.trim()
-        synchronized(lock) {
-            val editor = prefs?.edit() ?: return
-            if (clean.isBlank()) {
-                editor.remove(KEY_OPENROUTER_API_KEY)
-            } else {
-                editor.putString(KEY_OPENROUTER_API_KEY, encryptSecret(clean))
-            }
-            editor.apply()
-            publishStateLocked()
-        }
-    }
-
-    fun getOpenRouterApiKey(): String {
-        synchronized(lock) {
-            val stored = prefs?.getString(KEY_OPENROUTER_API_KEY, "").orEmpty()
-            return decryptSecret(stored)
-        }
-    }
-
-    fun clearOpenRouterApiKey() = setOpenRouterApiKey("")
 
     fun setGeniusApiToken(rawToken: String) {
         val clean = rawToken.trim()
@@ -105,11 +79,8 @@ object SecureCredentialStore {
     }
 
     private fun publishStateLocked() {
-        val orKey = decryptSecret(prefs?.getString(KEY_OPENROUTER_API_KEY, "").orEmpty())
         val genius = decryptSecret(prefs?.getString(KEY_GENIUS_TOKEN, "").orEmpty())
         _state.value = CredentialPresenceState(
-            hasOpenRouterApiKey = orKey.isNotBlank(),
-            openRouterKeyHint = maskSecret(orKey),
             hasGeniusApiToken = genius.isNotBlank()
         )
     }

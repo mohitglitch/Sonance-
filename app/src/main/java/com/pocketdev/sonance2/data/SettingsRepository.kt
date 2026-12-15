@@ -148,11 +148,6 @@ object SettingsRepository {
     private const val KEY_ALLOW_EXPLICIT = "allow_explicit"
     private const val KEY_AVOID_RECENT = "avoid_recent"
 
-    private const val KEY_AI_ENGINE_MODE = "ai_engine_mode"
-    private const val KEY_OPENROUTER_MODEL = "openrouter_model"
-    private const val KEY_OPENROUTER_DAILY_LIMIT = "openrouter_daily_limit"
-    private const val KEY_LOCAL_AI_VARIANT = "local_ai_variant_id"
-    private const val KEY_LOCAL_AI_CTX = "local_ai_ctx_size"
 
     private const val KEY_AI_BACKEND_URL = "ai_backend_url"
     private const val KEY_AI_BACKEND_CUSTOM = "ai_backend_custom"
